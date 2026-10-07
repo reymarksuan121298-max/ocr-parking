@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
-import { Card, Surface, Text } from "react-native-paper";
+import { Surface, Text } from "react-native-paper";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import { supabase } from "@/lib/supabase";
 
@@ -13,16 +13,23 @@ interface Stats {
 
 export default function DashboardScreen() {
   const [stats, setStats] = useState<Stats | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  async function loadStats() {
-    setLoading(true);
-    const startOfDay = new Date();
-    startOfDay.setHours(0, 0, 0, 0);
+  async function loadStats(showRefreshIndicator = false) {
+    if (showRefreshIndicator) {
+      setRefreshing(true);
+    }
 
-    const [{ count: parkedNow }, { count: entriesToday }, { count: exitsToday }, { count: registeredVehicles }] =
-      await Promise.all([
-        supabase.from("parking_records").select("*", { count: "exact", head: true }).eq("status", "Parked"),
+    try {
+      const startOfDay = new Date();
+      startOfDay.setHours(0, 0, 0, 0);
+
+      const results = await Promise.all([
+        supabase
+          .from("parking_records")
+          .select("*", { count: "exact", head: true })
+          .eq("status", "Parked"),
         supabase
           .from("parking_records")
           .select("*", { count: "exact", head: true })
@@ -35,13 +42,27 @@ export default function DashboardScreen() {
         supabase.from("vehicles").select("*", { count: "exact", head: true }),
       ]);
 
-    setStats({
-      parkedNow: parkedNow ?? 0,
-      entriesToday: entriesToday ?? 0,
-      exitsToday: exitsToday ?? 0,
-      registeredVehicles: registeredVehicles ?? 0,
-    });
-    setLoading(false);
+      // `count` is null on failure, and `?? 0` would silently render a network
+      // blip as "0 vehicles on campus".
+      const failed = results.find((r) => r.error);
+      if (failed?.error) {
+        throw new Error(failed.error.message);
+      }
+
+      const [parkedNow, entriesToday, exitsToday, registeredVehicles] = results;
+
+      setStats({
+        parkedNow: parkedNow.count ?? 0,
+        entriesToday: entriesToday.count ?? 0,
+        exitsToday: exitsToday.count ?? 0,
+        registeredVehicles: registeredVehicles.count ?? 0,
+      });
+      setLoadError(null);
+    } catch {
+      setLoadError("Could not load dashboard figures. Pull down to retry.");
+    } finally {
+      setRefreshing(false);
+    }
   }
 
   useEffect(() => {
@@ -49,15 +70,11 @@ export default function DashboardScreen() {
 
     const channel = supabase
       .channel("dashboard_realtime")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "parking_records" },
-        () => loadStats()
+      .on("postgres_changes", { event: "*", schema: "public", table: "parking_records" }, () =>
+        loadStats(),
       )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "vehicles" },
-        () => loadStats()
+      .on("postgres_changes", { event: "*", schema: "public", table: "vehicles" }, () =>
+        loadStats(),
       )
       .subscribe();
 
@@ -105,9 +122,14 @@ export default function DashboardScreen() {
     <ScrollView
       style={styles.screen}
       contentContainerStyle={styles.container}
-      refreshControl={<RefreshControl refreshing={loading} onRefresh={loadStats} colors={["#2563EB"]} />}
-      showsVerticalScrollIndicator={false}
-    >
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => loadStats(true)}
+          colors={["#2563EB"]}
+        />
+      }
+      showsVerticalScrollIndicator={false}>
       <View style={styles.header}>
         <Text variant="headlineSmall" style={styles.title}>
           System Overview
@@ -116,6 +138,14 @@ export default function DashboardScreen() {
           Real-time activity & parking metrics
         </Text>
       </View>
+
+      {loadError ? (
+        <Surface style={styles.errorCard} elevation={1}>
+          <Text variant="bodyMedium" style={styles.errorText}>
+            {loadError}
+          </Text>
+        </Surface>
+      ) : null}
 
       <View style={styles.grid}>
         {cards.map((c) => (
@@ -204,5 +234,16 @@ const styles = StyleSheet.create({
     marginTop: 2,
     fontSize: 11,
   },
+  errorCard: {
+    backgroundColor: "#FEF2F2",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#FECACA",
+    padding: 14,
+    marginBottom: 16,
+  },
+  errorText: {
+    color: "#B91C1C",
+    fontWeight: "600",
+  },
 });
-

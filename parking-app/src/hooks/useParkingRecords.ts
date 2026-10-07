@@ -37,46 +37,44 @@ export function useParkingRecords() {
 
   const logEntryOrExit = useCallback(
     async (vehicle: Vehicle, photoUri?: string): Promise<LogEntryExitResult | null> => {
-      if (!profile) return null;
+      if (!profile) {
+        return null;
+      }
       setSubmitting(true);
       try {
-        const { data: openRecord } = await (supabase
-          .from("parking_records") as any)
+        const { data: openRecord } = await (supabase.from("parking_records") as any)
           .select("*")
           .eq("vehicle_id", vehicle.vehicle_id)
           .eq("status", "Parked")
           .maybeSingle();
 
-        const imagePath = photoUri
-          ? await uploadPlateImage(photoUri, vehicle.plate_number)
-          : null;
+        const imagePath = photoUri ? await uploadPlateImage(photoUri, vehicle.plate_number) : null;
 
         if (openRecord) {
           // EXIT
-          const { data: updated, error } = await (supabase
-            .from("parking_records") as any)
+          const { data: updated, error } = await (supabase.from("parking_records") as any)
             .update({ time_out: new Date().toISOString(), status: "Exited" })
             .eq("record_id", openRecord.record_id)
             .select("*")
             .single();
-          if (error) throw error;
+          if (error) {
+            throw error;
+          }
 
-          await (supabase.from("vehicles") as any).update({ status: "Outside" }).eq(
-            "vehicle_id",
-            vehicle.vehicle_id
-          );
+          await (supabase.from("vehicles") as any)
+            .update({ status: "Outside" })
+            .eq("vehicle_id", vehicle.vehicle_id);
 
           await logAction(
             "Vehicle Exit",
-            `Plate ${vehicle.plate_number} logged as exited by guard.`
+            `Plate ${vehicle.plate_number} logged as exited by guard.`,
           );
 
           return { action: "exit", record: updated as ParkingRecord };
         }
 
         // ENTRY
-        const { data: created, error } = await (supabase
-          .from("parking_records") as any)
+        const { data: created, error } = await (supabase.from("parking_records") as any)
           .insert({
             user_id: profile.id,
             vehicle_id: vehicle.vehicle_id,
@@ -86,16 +84,17 @@ export function useParkingRecords() {
           })
           .select("*")
           .single();
-        if (error) throw error;
+        if (error) {
+          throw error;
+        }
 
-        await (supabase.from("vehicles") as any).update({ status: "Parked" }).eq(
-          "vehicle_id",
-          vehicle.vehicle_id
-        );
+        await (supabase.from("vehicles") as any)
+          .update({ status: "Parked" })
+          .eq("vehicle_id", vehicle.vehicle_id);
 
         await logAction(
           "Vehicle Entry",
-          `Plate ${vehicle.plate_number} logged as parked by guard.`
+          `Plate ${vehicle.plate_number} logged as parked by guard.`,
         );
 
         return { action: "entry", record: created as ParkingRecord };
@@ -106,7 +105,7 @@ export function useParkingRecords() {
         setSubmitting(false);
       }
     },
-    [profile, logAction, uploadPlateImage]
+    [profile, logAction, uploadPlateImage],
   );
 
   return { logEntryOrExit, submitting };
@@ -123,7 +122,9 @@ export function useLiveParkedVehicles() {
       .select("*, vehicle:vehicles(*, owner:vehicle_owners(*))")
       .eq("status", "Parked")
       .order("time_in", { ascending: false });
-    if (!error) setRecords((data as ParkingRecord[]) ?? []);
+    if (!error) {
+      setRecords((data as ParkingRecord[]) ?? []);
+    }
     setLoading(false);
   }, []);
 
@@ -132,10 +133,8 @@ export function useLiveParkedVehicles() {
 
     const channel = supabase
       .channel("parking_records_live")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "parking_records" },
-        () => fetchRecords()
+      .on("postgres_changes", { event: "*", schema: "public", table: "parking_records" }, () =>
+        fetchRecords(),
       )
       .subscribe();
 

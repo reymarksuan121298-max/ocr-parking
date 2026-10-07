@@ -12,7 +12,9 @@ Parking Management System for Makilala National High School" capstone proposal.
   searchable parking record history, weekly entry report chart, audit log viewer.
 - **Database** — full Postgres schema + Row Level Security matching the thesis's Users, Vehicle
   Owner, Vehicle, Parking Record, and Logs tables (`supabase/migrations/0001_init.sql`).
-- **Admin account creation** — Admin users can create new guard and admin accounts directly in the app. This is done by securely utilizing the Supabase Service Role Key configured in the environment variables, bypassing the need for a separate edge function.
+- **Admin account creation** — Admin users can create new guard and admin accounts directly in the app. This calls the
+  `create-user` edge function, which is the only place the Supabase Service Role Key exists; the key is never embedded
+  in the app binary.
 - **Standalone Build** — The app is configured to build as a standalone APK, bypassing the Metro bundler for production-ready deployments.
 
 Every piece of the client is plain React Native — no Expo SDK, no Expo Go, no `expo-*` packages.
@@ -21,10 +23,25 @@ Supabase is the only backend service used (Auth, Postgres, Storage, Realtime).
 ## 1. Set up Supabase
 
 1. Create a project at [supabase.com](https://supabase.com).
-2. In the SQL editor, run `supabase/migrations/0001_init.sql`.
+2. In the SQL editor, run the migrations **in order**:
+   - `supabase/migrations/0001_init.sql` — schema, RLS, storage bucket, Realtime
+   - `supabase/migrations/0002_allow_guards_register_vehicles.sql` — lets guards insert owners/vehicles
+   - `supabase/migrations/0003_fix_entry_exit_rls.sql` — lets guards flip vehicle/record status and
+     lets admins delete records
+
+   Skipping `0002` or `0003` leaves the guard flow broken in ways that fail **silently**
+   (Postgres reports "0 rows updated" rather than an error): registration gets RLS permission
+   denied, and entry/exit never updates `vehicles.status`.
 3. Go to **Database → Replication** and confirm `parking_records` and `vehicles` are enabled for
    Realtime (the migration does this via `alter publication`, but double-check in the dashboard).
-4. Create your first **admin** account manually (chicken-and-egg: the app can only create accounts
+4. Deploy the account-management edge function (this is what creates/deletes user accounts — the
+   service role key lives only here, never in the app):
+
+   ```bash
+   supabase functions deploy create-user
+   ```
+
+5. Create your first **admin** account manually (chicken-and-egg: the app can only create accounts
    through an existing admin):
    - Dashboard → Authentication → Add User → create the auth user.
    - SQL editor: `insert into public.users (id, full_name, role) values ('<the-new-auth-uid>', 'Your Name', 'admin');`
@@ -46,10 +63,29 @@ overwriting the placeholders. Keep the generated project's `android/` and `ios/`
 
 ## 3. Configure environment variables
 
-Copy `.env.example` to `.env` at the project root and fill in your Supabase project URL, anon
-key, and service role key (`SUPABASE_SERVICE_ROLE_KEY`). The service role key is required for admin users
-to create other accounts. This is read at build time by `react-native-config` — **rebuild the native app** after
+Copy `.env.example` to `.env` at the project root and fill in your Supabase project URL and anon
+key. This is read at build time by `react-native-config` — **rebuild the native app** after
 changing it (a Metro reload alone won't pick up `.env` changes).
+
+> **Do not put `SUPABASE_SERVICE_ROLE_KEY` in `.env`.** It bypasses all Row Level Security, and
+> `react-native-config` bakes it into the app binary where anyone can extract it. Account creation
+> and deletion go through the `create-user` edge function instead; that key belongs in Supabase's
+> function secrets (set automatically for `SUPABASE_SERVICE_ROLE_KEY`).
+
+> If `.env` is missing or empty, the app throws `supabaseUrl is required` on launch rather than
+> failing later on every request.
+
+### Release signing
+
+`android/gradle.properties` intentionally contains no keystore passwords. Add them to your
+user-level `~/.gradle/gradle.properties`:
+
+```properties
+MYAPP_UPLOAD_STORE_PASSWORD=...
+MYAPP_UPLOAD_KEY_PASSWORD=...
+```
+
+`android/app/my-release-key.keystore` is git-ignored — copy your own in and never commit it.
 
 ## 4. Native permissions (camera)
 
@@ -113,6 +149,9 @@ src/
   components/                    StatusPill, RecordCard
 supabase/
   migrations/0001_init.sql       schema + RLS + storage bucket
+  migrations/0002_allow_guards_register_vehicles.sql
+  migrations/0003_fix_entry_exit_rls.sql
+  functions/create-user/         admin-only user create/delete (server-side key)
 ```
 
 ## 7. Where to extend

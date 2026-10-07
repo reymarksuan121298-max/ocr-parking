@@ -18,21 +18,28 @@ export default function LoginScreen() {
     }
     setError(null);
     setSubmitting(true);
-    const { error: signInError } = await signIn(email.trim(), password);
-    setSubmitting(false);
-    if (signInError) setError(signInError);
+    try {
+      const { error: signInError } = await signIn(email.trim(), password);
+      if (signInError) {
+        setError(signInError);
+      }
+    } catch (e) {
+      // Transport/network failures reject instead of resolving. Without this
+      // the button stayed disabled and loading forever.
+      setError("Could not reach the server. Check your connection and try again.");
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-    >
+      behavior={Platform.OS === "ios" ? "padding" : "height"}>
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
+        showsVerticalScrollIndicator={false}>
         <View style={styles.header}>
           <View style={styles.logoContainer}>
             <Image
@@ -59,7 +66,9 @@ export default function LoginScreen() {
             value={email}
             onChangeText={(text) => {
               setEmail(text);
-              if (error) setError(null);
+              if (error) {
+                setError(null);
+              }
             }}
             autoCapitalize="none"
             keyboardType="email-address"
@@ -75,7 +84,9 @@ export default function LoginScreen() {
             value={password}
             onChangeText={(text) => {
               setPassword(text);
-              if (error) setError(null);
+              if (error) {
+                setError(null);
+              }
             }}
             secureTextEntry={!showPassword}
             style={styles.input}
@@ -107,15 +118,15 @@ export default function LoginScreen() {
             disabled={submitting}
             style={styles.button}
             contentStyle={styles.buttonContent}
-            buttonColor="#0267D2"
-          >
+            buttonColor="#0267D2">
             Sign In
           </Button>
         </Surface>
 
         <View style={styles.footer}>
           <Text variant="bodySmall" style={styles.footnote}>
-            Accounts are managed by the school administrator. Please contact IT support or admin for access.
+            Accounts are managed by the school administrator. Please contact IT support or admin for
+            access.
           </Text>
         </View>
       </ScrollView>
@@ -208,4 +219,3 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
 });
-

@@ -1,6 +1,7 @@
 import React from "react";
 import { ActivityIndicator, View } from "react-native";
 import { NavigationContainer } from "@react-navigation/native";
+import type { NavigatorScreenParams } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { Button } from "react-native-paper";
@@ -22,16 +23,25 @@ import RecordsScreen from "@/screens/admin/RecordsScreen";
 import ReportsScreen from "@/screens/admin/ReportsScreen";
 import LogsScreen from "@/screens/admin/LogsScreen";
 
+// Routes that actually live in the Scan stack (GuardScanStack below).
 export type GuardStackParamList = {
   Scan: undefined;
   ConfirmPlate: { photoUri: string; ocrResult: OcrResult };
+};
+
+// Routes that live in the guard bottom tabs. These used to be declared on
+// GuardStackParamList, which meant screens claimed to be stack screens while
+// they were really tab screens — so `navigate("LiveStatus")` and
+// `navigate("Alerts")` only type-checked by accident.
+export type GuardTabParamList = {
+  ScanTab: NavigatorScreenParams<GuardStackParamList> | undefined;
   LiveStatus: undefined;
   Alerts: { flaggedPlate?: string; photoUri?: string } | undefined;
 };
 
 const AuthStack = createNativeStackNavigator();
 const GuardStack = createNativeStackNavigator<GuardStackParamList>();
-const GuardTabs = createBottomTabNavigator();
+const GuardTabs = createBottomTabNavigator<GuardTabParamList>();
 const AdminTabs = createBottomTabNavigator();
 
 function GuardScanStack() {
@@ -56,8 +66,7 @@ function SignOutButton() {
       icon="logout"
       onPress={signOut}
       compact
-      style={{ marginRight: 8 }}
-    >
+      style={{ marginRight: 8 }}>
       Logout
     </Button>
   );
@@ -91,17 +100,24 @@ function GuardNavigator() {
             Alerts: "alert-circle-outline",
           };
           return (
-            <MaterialCommunityIcons name={(icons[route.name] ?? "circle") as any} color={color} size={size} />
+            <MaterialCommunityIcons
+              name={(icons[route.name] ?? "circle") as any}
+              color={color}
+              size={size}
+            />
           );
         },
-      })}
-    >
+      })}>
       <GuardTabs.Screen
         name="ScanTab"
         component={GuardScanStack}
         options={{ title: "Scan", headerShown: false }}
       />
-      <GuardTabs.Screen name="LiveStatus" component={LiveStatusScreen} options={{ title: "Live Status" }} />
+      <GuardTabs.Screen
+        name="LiveStatus"
+        component={LiveStatusScreen}
+        options={{ title: "Live Status" }}
+      />
       <GuardTabs.Screen name="Alerts" component={AlertsScreen} options={{ title: "Alerts" }} />
     </GuardTabs.Navigator>
   );
@@ -139,11 +155,14 @@ function AdminNavigator() {
             Logs: "text-box-check-outline",
           };
           return (
-            <MaterialCommunityIcons name={(icons[route.name] ?? "circle") as any} color={color} size={size} />
+            <MaterialCommunityIcons
+              name={(icons[route.name] ?? "circle") as any}
+              color={color}
+              size={size}
+            />
           );
         },
-      })}
-    >
+      })}>
       <AdminTabs.Screen name="Dashboard" component={DashboardScreen} />
       <AdminTabs.Screen name="Owners" component={OwnersScreen} />
       <AdminTabs.Screen name="Vehicles" component={VehiclesScreen} />

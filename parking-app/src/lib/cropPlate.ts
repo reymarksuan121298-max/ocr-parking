@@ -5,7 +5,7 @@ const { ImageCropModule } = NativeModules;
 
 export async function cropPlateImage(
   photoUri: string,
-  plateFrame?: PlateFrame | null
+  plateFrame?: PlateFrame | null,
 ): Promise<string> {
   if (!ImageCropModule || !ImageCropModule.cropImage) {
     return photoUri;
@@ -45,17 +45,11 @@ export async function cropPlateImage(
             // Fallback to center frame area (approx. viewport viewfinder cutout)
             cropX = 0.15;
             cropY = 0.35;
-            cropW = 0.70;
-            cropH = 0.30;
+            cropW = 0.7;
+            cropH = 0.3;
           }
 
-          const croppedUri = await ImageCropModule.cropImage(
-            photoUri,
-            cropX,
-            cropY,
-            cropW,
-            cropH
-          );
+          const croppedUri = await ImageCropModule.cropImage(photoUri, cropX, cropY, cropW, cropH);
           resolve(croppedUri);
         } catch (err) {
           console.warn("[cropPlateImage] crop error:", err);
@@ -65,7 +59,7 @@ export async function cropPlateImage(
       (err) => {
         console.warn("[cropPlateImage] getSize failed:", err);
         resolve(photoUri);
-      }
+      },
     );
   });
 }

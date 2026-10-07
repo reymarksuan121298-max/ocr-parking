@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { FlatList, RefreshControl, StyleSheet, View } from "react-native";
 import { Surface, Text } from "react-native-paper";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
@@ -7,6 +7,18 @@ import { useLiveParkedVehicles } from "@/hooks/useParkingRecords";
 
 export default function LiveStatusScreen() {
   const { records, loading, refetch } = useLiveParkedVehicles();
+  // `loading` only ever flips once (the hook never sets it back to true), so
+  // using it for RefreshControl meant pull-to-refresh showed no spinner.
+  const [refreshing, setRefreshing] = useState(false);
+
+  async function handleRefresh() {
+    setRefreshing(true);
+    try {
+      await refetch();
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   return (
     <View style={styles.container}>
@@ -29,17 +41,21 @@ export default function LiveStatusScreen() {
         data={records}
         keyExtractor={(item) => item.record_id}
         renderItem={({ item }) => <RecordCard record={item} />}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={refetch} colors={["#2563EB"]} />}
+        refreshControl={
+          <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} colors={["#2563EB"]} />
+        }
         ListEmptyComponent={
           !loading ? (
             <View style={styles.emptyContainer}>
               <MaterialCommunityIcons name="car-off" size={48} color="#94A3B8" />
               <Text style={styles.emptyTitle}>No Parked Vehicles</Text>
-              <Text style={styles.emptySubtitle}>All registered vehicles are currently off campus.</Text>
+              <Text style={styles.emptySubtitle}>
+                All registered vehicles are currently off campus.
+              </Text>
             </View>
           ) : null
         }
-        contentContainerStyle={{ paddingVertical: 12, paddingBottom: 32 }}
+        contentContainerStyle={styles.listContent}
       />
     </View>
   );
@@ -95,6 +111,10 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: "#166534",
   },
+  listContent: {
+    paddingVertical: 12,
+    paddingBottom: 32,
+  },
   emptyContainer: {
     alignItems: "center",
     justifyContent: "center",
@@ -114,4 +134,3 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
 });
-

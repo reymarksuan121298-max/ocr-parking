@@ -2,11 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Animated, Easing, StyleSheet, View } from "react-native";
 import { ActivityIndicator, Button, Chip, Text } from "react-native-paper";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
-import {
-  Camera,
-  useCameraDevice,
-  useCameraPermission,
-} from "react-native-vision-camera";
+import { Camera, useCameraDevice, useCameraPermission } from "react-native-vision-camera";
 import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { GuardStackParamList } from "@/navigation/RootNavigator";
@@ -44,7 +40,7 @@ export default function ScanScreen({ navigation }: Props) {
           easing: Easing.inOut(Easing.quad),
           useNativeDriver: true,
         }),
-      ])
+      ]),
     );
     if (isFocused) {
       scanLoop.start();
@@ -52,18 +48,24 @@ export default function ScanScreen({ navigation }: Props) {
       scanLoop.stop();
     }
     return () => scanLoop.stop();
-  }, [isFocused]);
+  }, [isFocused, laserAnim]);
 
   useEffect(() => {
-    if (!hasPermission) requestPermission();
+    if (!hasPermission) {
+      requestPermission();
+    }
   }, [hasPermission, requestPermission]);
 
   // Periodic Auto-Scan loop
   useEffect(() => {
-    if (!isFocused || !autoScanEnabled || !hasPermission || !device) return;
+    if (!isFocused || !autoScanEnabled || !hasPermission || !device) {
+      return;
+    }
 
     const intervalId = setInterval(async () => {
-      if (isScanningRef.current || !camera.current || !isFocused) return;
+      if (isScanningRef.current || !camera.current || !isFocused) {
+        return;
+      }
       isScanningRef.current = true;
       try {
         const photo = await camera.current.takePhoto({ flash: "off" });
@@ -94,7 +96,9 @@ export default function ScanScreen({ navigation }: Props) {
 
   // Manual Capture button
   async function handleManualCapture() {
-    if (!camera.current || processing) return;
+    if (!camera.current || processing) {
+      return;
+    }
     setProcessing(true);
     setStatusMessage("ANALYZING TARGET...");
     try {
@@ -116,8 +120,14 @@ export default function ScanScreen({ navigation }: Props) {
     return (
       <View style={styles.center}>
         <MaterialCommunityIcons name="camera-off" size={48} color={Palette.danger} />
-        <Text style={{ color: "#0F172A", marginTop: 12, fontWeight: "700" }}>Camera Access Required</Text>
-        <Button mode="contained" onPress={requestPermission} buttonColor={Palette.primary} style={{ marginTop: 16 }}>
+        <Text style={{ color: "#0F172A", marginTop: 12, fontWeight: "700" }}>
+          Camera Access Required
+        </Text>
+        <Button
+          mode="contained"
+          onPress={requestPermission}
+          buttonColor={Palette.primary}
+          style={{ marginTop: 16 }}>
           Grant Camera Permission
         </Button>
       </View>
@@ -159,8 +169,11 @@ export default function ScanScreen({ navigation }: Props) {
             selected={autoScanEnabled}
             onPress={() => setAutoScanEnabled((prev) => !prev)}
             style={[styles.modeChip, autoScanEnabled ? styles.activeChip : undefined]}
-            textStyle={{ color: autoScanEnabled ? "#0267D2" : "#64748B", fontSize: 11, fontWeight: "700" }}
-          >
+            textStyle={{
+              color: autoScanEnabled ? "#0267D2" : "#64748B",
+              fontSize: 11,
+              fontWeight: "700",
+            }}>
             {autoScanEnabled ? "AUTO SCAN ACTIVE" : "MANUAL MODE"}
           </Chip>
         </View>
@@ -171,7 +184,7 @@ export default function ScanScreen({ navigation }: Props) {
         <View style={styles.maskTop} />
         <View style={styles.maskMiddleRow}>
           <View style={styles.maskSide} />
-          
+
           <View style={styles.reticleContainer}>
             {/* Outer Biometric Brackets */}
             <View style={[styles.corner, styles.topLeft]} />
@@ -198,8 +211,7 @@ export default function ScanScreen({ navigation }: Props) {
                 {
                   transform: [{ translateY: laserTranslateY }],
                 },
-              ]}
-            >
+              ]}>
               <View style={styles.laserLine} />
               <View style={styles.laserGlow} />
             </Animated.View>
@@ -210,7 +222,12 @@ export default function ScanScreen({ navigation }: Props) {
 
         <View style={styles.maskBottom}>
           <View style={styles.hudBadge}>
-            <MaterialCommunityIcons name="line-scan" size={16} color="#00E5FF" style={{ marginRight: 6 }} />
+            <MaterialCommunityIcons
+              name="line-scan"
+              size={16}
+              color="#00E5FF"
+              style={{ marginRight: 6 }}
+            />
             <Text style={styles.hudText}>{statusMessage}</Text>
           </View>
           <Text style={styles.hudSub}>Position vehicle plate within recognition brackets</Text>
@@ -228,8 +245,7 @@ export default function ScanScreen({ navigation }: Props) {
             onPress={handleManualCapture}
             style={styles.captureButton}
             contentStyle={styles.buttonContent}
-            buttonColor="#0267D2"
-          >
+            buttonColor="#0267D2">
             CAPTURE & ANALYZE
           </Button>
         )}
@@ -240,7 +256,13 @@ export default function ScanScreen({ navigation }: Props) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#000" },
-  center: { flex: 1, justifyContent: "center", alignItems: "center", padding: 24, backgroundColor: "#F8FAFC" },
+  center: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+    backgroundColor: "#F8FAFC",
+  },
   topBar: {
     position: "absolute",
     top: 48,
@@ -447,5 +469,3 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
 });
-
-

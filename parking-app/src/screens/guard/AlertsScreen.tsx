@@ -2,11 +2,18 @@ import React, { useEffect } from "react";
 import { Image, ScrollView, StyleSheet, View } from "react-native";
 import { Button, Surface, Text } from "react-native-paper";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
+import type { CompositeScreenProps } from "@react-navigation/native";
+import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import type { GuardStackParamList } from "@/navigation/RootNavigator";
+import type { GuardStackParamList, GuardTabParamList } from "@/navigation/RootNavigator";
 import { useAuditLog } from "@/hooks/useAuditLog";
 
-type Props = NativeStackScreenProps<GuardStackParamList, "Alerts">;
+// This screen is registered in the guard TAB navigator (not a stack), but it
+// can navigate into the Scan stack, so its props are a composite of both.
+type Props = CompositeScreenProps<
+  BottomTabScreenProps<GuardTabParamList, "Alerts">,
+  NativeStackScreenProps<GuardStackParamList>
+>;
 
 export default function AlertsScreen({ route, navigation }: Props) {
   const flaggedPlate = route.params?.flaggedPlate;
@@ -17,10 +24,12 @@ export default function AlertsScreen({ route, navigation }: Props) {
     if (flaggedPlate) {
       logAction(
         "Unregistered Plate Alert",
-        `Guard flagged plate "${flaggedPlate}" as not found in the vehicle registry.`
+        `Guard flagged plate "${flaggedPlate}" as not found in the vehicle registry.`,
       );
     }
-  }, [flaggedPlate]);
+    // photoUri is unique per capture, so flagging the same plate twice logs
+    // both events instead of being swallowed by the effect's value check.
+  }, [flaggedPlate, photoUri, logAction]);
 
   if (!flaggedPlate) {
     return (
@@ -58,14 +67,18 @@ export default function AlertsScreen({ route, navigation }: Props) {
           <Text style={styles.plate}>{flaggedPlate}</Text>
         </View>
 
-        {photoUri && (
-          <Image source={{ uri: photoUri }} style={styles.photo} resizeMode="cover" />
-        )}
+        {photoUri && <Image source={{ uri: photoUri }} style={styles.photo} resizeMode="cover" />}
 
         <View style={styles.noticeBox}>
-          <MaterialCommunityIcons name="information-outline" size={18} color="#991B1B" style={{ marginRight: 6 }} />
+          <MaterialCommunityIcons
+            name="information-outline"
+            size={18}
+            color="#991B1B"
+            style={{ marginRight: 6 }}
+          />
           <Text style={styles.note}>
-            This license plate is not found in the school registry. Direct the driver to the admin office if this is a new registration, or follow standard visitor protocol.
+            This license plate is not found in the school registry. Direct the driver to the admin
+            office if this is a new registration, or follow standard visitor protocol.
           </Text>
         </View>
 
@@ -75,8 +88,7 @@ export default function AlertsScreen({ route, navigation }: Props) {
           onPress={() => navigation.navigate("Scan")}
           style={styles.button}
           contentStyle={{ paddingVertical: 6 }}
-          buttonColor="#1E293B"
-        >
+          buttonColor="#1E293B">
           Back to Scanner
         </Button>
       </Surface>
@@ -198,4 +210,3 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
 });
-

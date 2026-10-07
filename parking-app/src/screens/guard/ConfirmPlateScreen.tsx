@@ -1,56 +1,75 @@
 import React, { useEffect, useState } from "react";
 import { FlatList, Image, ScrollView, StyleSheet, View } from "react-native";
-import { Banner, Button, Dialog, Divider, List, Portal, SegmentedButtons, Text, TextInput } from "react-native-paper";
+import {
+  Banner,
+  Button,
+  Dialog,
+  Divider,
+  List,
+  Portal,
+  SegmentedButtons,
+  Text,
+  TextInput,
+} from "react-native-paper";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
+import type { CompositeScreenProps } from "@react-navigation/native";
+import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
-import type { GuardStackParamList } from "@/navigation/RootNavigator";
+import type { GuardStackParamList, GuardTabParamList } from "@/navigation/RootNavigator";
 import { useVehicleByPlate } from "@/hooks/useVehicleByPlate";
 import { useParkingRecords } from "@/hooks/useParkingRecords";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import { supabase } from "@/lib/supabase";
 import { VEHICLE_TYPES } from "@/constants/vehicleTypes";
-import type { OwnerType, Vehicle, VehicleOwner } from "@/types/database";
+import type { OwnerType, ParkingRecord, Vehicle, VehicleOwner } from "@/types/database";
 
-type Props = NativeStackScreenProps<GuardStackParamList, "ConfirmPlate">;
+// ConfirmPlate lives in the Scan stack but finishes by jumping to the Live
+// Status / Alerts TABS, so expose both navigators' routes.
+type Props = CompositeScreenProps<
+  NativeStackScreenProps<GuardStackParamList, "ConfirmPlate">,
+  BottomTabScreenProps<GuardTabParamList>
+>;
 
-const registerSchema = z.object({
-  plate_number: z.string().min(3, "Plate number is required"),
-  vehicle_type: z.string().min(1, "Vehicle type is required"),
-  owner_mode: z.enum(["new", "existing"]),
-  owner_id: z.string().optional(),
-  fname: z.string().optional(),
-  mname: z.string().optional(),
-  lname: z.string().optional(),
-  contact_no: z.string().optional(),
-  type: z.enum(["Student", "Faculty", "Staff", "Visitor"]).default("Visitor"),
-}).superRefine((data, ctx) => {
-  if (data.owner_mode === "existing") {
-    if (!data.owner_id || !data.owner_id.trim()) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Please select an existing owner",
-        path: ["owner_id"],
-      });
+const registerSchema = z
+  .object({
+    plate_number: z.string().min(3, "Plate number is required"),
+    vehicle_type: z.string().min(1, "Vehicle type is required"),
+    owner_mode: z.enum(["new", "existing"]),
+    owner_id: z.string().optional(),
+    fname: z.string().optional(),
+    mname: z.string().optional(),
+    lname: z.string().optional(),
+    contact_no: z.string().optional(),
+    type: z.enum(["Student", "Faculty", "Staff", "Visitor"]).default("Visitor"),
+  })
+  .superRefine((data, ctx) => {
+    if (data.owner_mode === "existing") {
+      if (!data.owner_id || !data.owner_id.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Please select an existing owner",
+          path: ["owner_id"],
+        });
+      }
+    } else {
+      if (!data.fname || !data.fname.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "First name is required",
+          path: ["fname"],
+        });
+      }
+      if (!data.lname || !data.lname.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "Last name is required",
+          path: ["lname"],
+        });
+      }
     }
-  } else {
-    if (!data.fname || !data.fname.trim()) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "First name is required",
-        path: ["fname"],
-      });
-    }
-    if (!data.lname || !data.lname.trim()) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Last name is required",
-        path: ["lname"],
-      });
-    }
-  }
-});
+  });
 
 type RegisterForm = z.infer<typeof registerSchema>;
 
@@ -62,6 +81,9 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
 
   const [plateNumber, setPlateNumber] = useState(ocrResult.candidatePlate ?? "");
   const [matchedVehicle, setMatchedVehicle] = useState<Vehicle | null>(null);
+  // The entry/exit decision is really "is there an open parking record?", not
+  // "what is vehicles.status?", so track the same thing the logging hook uses.
+  const [openRecord, setOpenRecord] = useState<ParkingRecord | null>(null);
   const [checked, setChecked] = useState(false);
   const [notFound, setNotFound] = useState(false);
 
@@ -73,6 +95,7 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
   const [ownerTypePickerVisible, setOwnerTypePickerVisible] = useState(false);
   const [registering, setRegistering] = useState(false);
   const [registerError, setRegisterError] = useState<string | null>(null);
+  const [logError, setLogError] = useState<string | null>(null);
 
   const {
     control,
@@ -85,7 +108,7 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
     resolver: zodResolver(registerSchema),
     defaultValues: {
       plate_number: ocrResult.candidatePlate ?? "",
-      vehicle_type: "CAR",
+      vehicle_type: "MOTORCYCLE",
       owner_mode: "new",
       owner_id: "",
       fname: "",
@@ -107,7 +130,9 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
       .from("vehicle_owners")
       .select("*")
       .order("lname", { ascending: true });
-    if (data) setExistingOwners(data as VehicleOwner[]);
+    if (data) {
+      setExistingOwners(data as VehicleOwner[]);
+    }
   }
 
   useEffect(() => {
@@ -115,19 +140,41 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
   }, []);
 
   async function handleLookup() {
-    if (!plateNumber.trim()) return;
+    if (!plateNumber.trim()) {
+      return;
+    }
     setChecked(true);
     setNotFound(false);
     const vehicle = await findVehicleByPlate(plateNumber);
     setMatchedVehicle(vehicle);
+
+    if (vehicle) {
+      const { data } = await supabase
+        .from("parking_records")
+        .select("record_id, vehicle_id, user_id, time_in, time_out, status, image_path")
+        .eq("vehicle_id", vehicle.vehicle_id)
+        .eq("status", "Parked")
+        .maybeSingle();
+      setOpenRecord((data as ParkingRecord | null) ?? null);
+    } else {
+      setOpenRecord(null);
+    }
+
     setNotFound(!vehicle);
   }
 
   async function handleConfirmLog() {
-    if (!matchedVehicle) return;
+    if (!matchedVehicle) {
+      return;
+    }
+    setLogError(null);
     const result = await logEntryOrExit(matchedVehicle, photoUri);
     if (result) {
       navigation.navigate("LiveStatus");
+    } else {
+      // logEntryOrExit swallows the underlying error; without this the button
+      // just appears to do nothing.
+      setLogError("Could not save this entry/exit. Please check your connection and try again.");
     }
   }
 
@@ -139,7 +186,7 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
     setRegisterError(null);
     reset({
       plate_number: plateNumber.trim().toUpperCase(),
-      vehicle_type: "Motorcycle",
+      vehicle_type: "MOTORCYCLE",
       owner_mode: "new",
       owner_id: "",
       fname: "",
@@ -168,8 +215,7 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
           type: values.type,
         };
 
-        const { data: newOwner, error: ownerError } = await (supabase
-          .from("vehicle_owners") as any)
+        const { data: newOwner, error: ownerError } = await (supabase.from("vehicle_owners") as any)
           .insert(ownerPayload)
           .select("*")
           .single();
@@ -178,7 +224,10 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
           throw new Error(ownerError?.message || "Failed to create vehicle owner.");
         }
         finalOwnerId = newOwner.owner_id;
-        await logAction("Guard Registered Owner", `Guard registered new owner: ${newOwner.fname} ${newOwner.lname} (${newOwner.type})`);
+        await logAction(
+          "Guard Registered Owner",
+          `Guard registered new owner: ${newOwner.fname} ${newOwner.lname} (${newOwner.type})`,
+        );
       }
 
       // 2. Insert vehicle
@@ -189,8 +238,7 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
         status: "Outside",
       };
 
-      const { data: newVehicle, error: vehicleError } = await (supabase
-        .from("vehicles") as any)
+      const { data: newVehicle, error: vehicleError } = await (supabase.from("vehicles") as any)
         .insert(vehiclePayload)
         .select("*, owner:vehicle_owners(*)")
         .single();
@@ -199,7 +247,10 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
         throw new Error(vehicleError?.message || "Failed to register vehicle.");
       }
 
-      await logAction("Guard Registered Vehicle", `Guard registered vehicle ${newVehicle.plate_number} (${newVehicle.vehicle_type})`);
+      await logAction(
+        "Guard Registered Vehicle",
+        `Guard registered vehicle ${newVehicle.plate_number} (${newVehicle.vehicle_type})`,
+      );
 
       // 3. Update state
       setRegisterDialogVisible(false);
@@ -233,6 +284,8 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
           setPlateNumber(t.toUpperCase());
           setChecked(false);
           setMatchedVehicle(null);
+          setOpenRecord(null);
+          setLogError(null);
         }}
         autoCapitalize="characters"
         mode="outlined"
@@ -254,8 +307,9 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
             </Text>
           )}
           <Text style={styles.currentStatus}>
-            Current status: {matchedVehicle.status}
-            {matchedVehicle.status === "Parked" ? " — this scan will log an EXIT" : " — this scan will log an ENTRY"}
+            {openRecord
+              ? "This vehicle is parked — this scan will log an EXIT"
+              : "This vehicle is on campus — this scan will log an ENTRY"}
           </Text>
 
           <Button
@@ -263,9 +317,8 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
             buttonColor="#0267D2"
             onPress={handleConfirmLog}
             loading={submitting}
-            style={styles.button}
-          >
-            Confirm & Log {matchedVehicle.status === "Parked" ? "Exit" : "Entry"}
+            style={styles.button}>
+            Confirm & Log {openRecord ? "Exit" : "Entry"}
           </Button>
         </View>
       )}
@@ -275,14 +328,13 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
           <Text style={styles.notFoundText}>
             No registered vehicle matches plate "{plateNumber}".
           </Text>
-          
+
           <Button
             mode="contained"
             icon="plus-circle"
             buttonColor="#16A34A"
             onPress={openRegisterDialog}
-            style={styles.button}
-          >
+            style={styles.button}>
             Register Vehicle & Owner
           </Button>
 
@@ -290,10 +342,15 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
             mode="contained-tonal"
             icon="alert-octagon-outline"
             onPress={handleFlagUnregistered}
-            style={styles.button}
-          >
+            style={styles.button}>
             Flag as Unregistered / Alert
           </Button>
+        </View>
+      )}
+
+      {logError && (
+        <View style={styles.errorBox}>
+          <Text style={styles.errorText}>{logError}</Text>
         </View>
       )}
 
@@ -306,8 +363,7 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
         <Dialog
           visible={registerDialogVisible}
           onDismiss={() => !registering && setRegisterDialogVisible(false)}
-          style={styles.dialog}
-        >
+          style={styles.dialog}>
           <Dialog.Title style={styles.dialogTitle}>Fast Register Vehicle</Dialog.Title>
           <Dialog.ScrollArea style={{ maxHeight: 420, paddingHorizontal: 0 }}>
             <ScrollView contentContainerStyle={{ padding: 16, gap: 10 }}>
@@ -329,15 +385,16 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
               />
 
               <View>
-                <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>Vehicle Type</Text>
+                <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>
+                  Vehicle Type
+                </Text>
                 <Button
                   mode="outlined"
                   icon="menu-down"
                   contentStyle={{ flexDirection: "row-reverse", justifyContent: "space-between" }}
                   onPress={() => setTypeSelectVisible(true)}
                   textColor="#0F172A"
-                  style={{ borderColor: "#CBD5E1", borderRadius: 8 }}
-                >
+                  style={{ borderColor: "#CBD5E1", borderRadius: 8 }}>
                   {selectedVehicleType || "Select Vehicle Type"}
                 </Button>
                 {errors.vehicle_type && (
@@ -348,7 +405,9 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
               </View>
 
               <Divider style={{ marginVertical: 4 }} />
-              <Text variant="titleSmall" style={{ fontWeight: "700", color: "#0B192C" }}>Vehicle Owner</Text>
+              <Text variant="titleSmall" style={{ fontWeight: "700", color: "#0B192C" }}>
+                Vehicle Owner
+              </Text>
 
               <Controller
                 control={control}
@@ -371,8 +430,7 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
                     mode="outlined"
                     onPress={() => setOwnerSelectVisible(true)}
                     textColor="#0F172A"
-                    style={{ borderColor: "#CBD5E1", borderRadius: 8 }}
-                  >
+                    style={{ borderColor: "#CBD5E1", borderRadius: 8 }}>
                     {selectedOwner
                       ? `${selectedOwner.fname} ${selectedOwner.lname} (${selectedOwner.type})`
                       : "Select Existing Owner"}
@@ -449,15 +507,19 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
                   />
 
                   <View style={{ marginTop: 8 }}>
-                    <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>Owner Category</Text>
+                    <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>
+                      Owner Category
+                    </Text>
                     <Button
                       mode="outlined"
                       icon="menu-down"
-                      contentStyle={{ flexDirection: "row-reverse", justifyContent: "space-between" }}
+                      contentStyle={{
+                        flexDirection: "row-reverse",
+                        justifyContent: "space-between",
+                      }}
                       onPress={() => setOwnerTypePickerVisible(true)}
                       textColor="#0F172A"
-                      style={{ borderColor: "#CBD5E1", borderRadius: 8 }}
-                    >
+                      style={{ borderColor: "#CBD5E1", borderRadius: 8 }}>
                       {selectedOwnerType || "Select Category"}
                     </Button>
                   </View>
@@ -471,7 +533,10 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
           </Dialog.ScrollArea>
 
           <Dialog.Actions>
-            <Button textColor="#64748B" disabled={registering} onPress={() => setRegisterDialogVisible(false)}>
+            <Button
+              textColor="#64748B"
+              disabled={registering}
+              onPress={() => setRegisterDialogVisible(false)}>
               Cancel
             </Button>
             <Button
@@ -479,15 +544,17 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
               buttonColor="#0267D2"
               loading={registering}
               disabled={registering}
-              onPress={handleSubmit(onRegisterSubmit)}
-            >
+              onPress={handleSubmit(onRegisterSubmit)}>
               Save & Register
             </Button>
           </Dialog.Actions>
         </Dialog>
 
         {/* Vehicle Type Selector Dialog */}
-        <Dialog visible={typeSelectVisible} onDismiss={() => setTypeSelectVisible(false)} style={styles.dialog}>
+        <Dialog
+          visible={typeSelectVisible}
+          onDismiss={() => setTypeSelectVisible(false)}
+          style={styles.dialog}>
           <Dialog.Title style={styles.dialogTitle}>Select Vehicle Type</Dialog.Title>
           <Dialog.ScrollArea style={{ maxHeight: 350, paddingHorizontal: 0 }}>
             <FlatList
@@ -496,7 +563,11 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
               renderItem={({ item }) => (
                 <List.Item
                   title={item}
-                  titleStyle={selectedVehicleType === item ? { color: "#0267D2", fontWeight: "700" } : undefined}
+                  titleStyle={
+                    selectedVehicleType === item
+                      ? { color: "#0267D2", fontWeight: "700" }
+                      : undefined
+                  }
                   left={(props) => (
                     <List.Icon
                       {...props}
@@ -513,12 +584,17 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
             />
           </Dialog.ScrollArea>
           <Dialog.Actions>
-            <Button textColor="#0267D2" onPress={() => setTypeSelectVisible(false)}>Close</Button>
+            <Button textColor="#0267D2" onPress={() => setTypeSelectVisible(false)}>
+              Close
+            </Button>
           </Dialog.Actions>
         </Dialog>
 
         {/* Existing Owner Selector Dialog */}
-        <Dialog visible={ownerSelectVisible} onDismiss={() => setOwnerSelectVisible(false)} style={styles.dialog}>
+        <Dialog
+          visible={ownerSelectVisible}
+          onDismiss={() => setOwnerSelectVisible(false)}
+          style={styles.dialog}>
           <Dialog.Title style={styles.dialogTitle}>Select Existing Owner</Dialog.Title>
           <Dialog.ScrollArea style={{ maxHeight: 380, paddingHorizontal: 0 }}>
             <FlatList
@@ -528,7 +604,11 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
                 <List.Item
                   title={`${o.fname} ${o.lname}`}
                   description={`${o.type}${o.contact_no ? " · " + o.contact_no : ""}`}
-                  titleStyle={selectedOwnerId === o.owner_id ? { color: "#0267D2", fontWeight: "700" } : undefined}
+                  titleStyle={
+                    selectedOwnerId === o.owner_id
+                      ? { color: "#0267D2", fontWeight: "700" }
+                      : undefined
+                  }
                   left={(props) => (
                     <List.Icon
                       {...props}
@@ -550,12 +630,17 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
             />
           </Dialog.ScrollArea>
           <Dialog.Actions>
-            <Button textColor="#0267D2" onPress={() => setOwnerSelectVisible(false)}>Close</Button>
+            <Button textColor="#0267D2" onPress={() => setOwnerSelectVisible(false)}>
+              Close
+            </Button>
           </Dialog.Actions>
         </Dialog>
 
         {/* Owner Category Selector Dialog */}
-        <Dialog visible={ownerTypePickerVisible} onDismiss={() => setOwnerTypePickerVisible(false)} style={styles.dialog}>
+        <Dialog
+          visible={ownerTypePickerVisible}
+          onDismiss={() => setOwnerTypePickerVisible(false)}
+          style={styles.dialog}>
           <Dialog.Title style={styles.dialogTitle}>Select Owner Category</Dialog.Title>
           <Dialog.ScrollArea style={{ maxHeight: 260, paddingHorizontal: 0 }}>
             <FlatList
@@ -564,7 +649,9 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
               renderItem={({ item }) => (
                 <List.Item
                   title={item}
-                  titleStyle={selectedOwnerType === item ? { color: "#0267D2", fontWeight: "700" } : undefined}
+                  titleStyle={
+                    selectedOwnerType === item ? { color: "#0267D2", fontWeight: "700" } : undefined
+                  }
                   left={(props) => (
                     <List.Icon
                       {...props}
@@ -581,7 +668,9 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
             />
           </Dialog.ScrollArea>
           <Dialog.Actions>
-            <Button textColor="#0267D2" onPress={() => setOwnerTypePickerVisible(false)}>Close</Button>
+            <Button textColor="#0267D2" onPress={() => setOwnerTypePickerVisible(false)}>
+              Close
+            </Button>
           </Dialog.Actions>
         </Dialog>
       </Portal>
@@ -605,8 +694,16 @@ const styles = StyleSheet.create({
   },
   currentStatus: { marginTop: 8, fontWeight: "600" },
   notFoundText: { color: "#B91C1C", fontWeight: "600", marginBottom: 4 },
+  errorBox: {
+    marginTop: 12,
+    padding: 12,
+    backgroundColor: "#FEE2E2",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#FCA5A5",
+  },
+  errorText: { color: "#B91C1C", fontWeight: "600" },
   retake: { marginTop: 20, alignSelf: "center" },
   dialog: { backgroundColor: "#FFFFFF", borderRadius: 16 },
   dialogTitle: { fontWeight: "800", color: "#0B192C" },
 });
-

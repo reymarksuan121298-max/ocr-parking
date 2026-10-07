@@ -54,3 +54,11 @@ buck-out/
 .env.production
 temp-rn-init/
 *.log
+
+# Signing keys — a committed release keystore lets anyone with repo access
+# sign updates as this app. debug.keystore is the public RN debug key.
+*.keystore
+!**/debug.keystore
+
+# Generated Metro bundle. Committed copies go stale and can ship old code.
+**/android/app/src/main/assets/index.android.bundle

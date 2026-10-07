@@ -16,7 +16,9 @@ export default function LogsScreen() {
       .select("*")
       .order("timestamp", { ascending: false })
       .limit(200);
-    if (!error) setLogs((data as LogEntry[]) ?? []);
+    if (!error) {
+      setLogs((data as LogEntry[]) ?? []);
+    }
     setLoading(false);
   }
 
@@ -25,11 +27,7 @@ export default function LogsScreen() {
 
     const channel = supabase
       .channel("logs_realtime")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "logs" },
-        () => loadLogs()
-      )
+      .on("postgres_changes", { event: "*", schema: "public", table: "logs" }, () => loadLogs())
       .subscribe();
 
     return () => {
@@ -45,8 +43,13 @@ export default function LogsScreen() {
         renderItem={({ item }) => (
           <List.Item
             title={item.action}
-            description={`${item.description ?? ""}\n${format(new Date(item.timestamp), "MMM d, yyyy h:mm a")}`}
-            descriptionNumberOfLines={2}
+            titleNumberOfLines={1}
+            // Timestamp first: the previous layout put it on line 3 behind a
+            // 2-line cap, so the actual audit time was invisible.
+            description={`${format(new Date(item.timestamp), "MMM d, yyyy h:mm a")}${
+              item.description ? `\n${item.description}` : ""
+            }`}
+            descriptionNumberOfLines={4}
             left={(props) => <List.Icon {...props} icon="text-box-check-outline" />}
           />
         )}

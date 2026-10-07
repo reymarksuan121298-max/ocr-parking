@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { FlatList, StyleSheet, View } from "react-native";
-import { Button, Dialog, FAB, IconButton, List, Portal, Text, TextInput } from "react-native-paper";
+import { Button, Dialog, FAB, List, Portal, Snackbar, Text, TextInput } from "react-native-paper";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -24,6 +24,7 @@ export default function VehiclesScreen() {
   const [editing, setEditing] = useState<Vehicle | null>(null);
   const [ownerSelectVisible, setOwnerSelectVisible] = useState(false);
   const [typeSelectVisible, setTypeSelectVisible] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const { logAction } = useAuditLog();
 
   const {
@@ -56,15 +57,9 @@ export default function VehiclesScreen() {
 
     const channel = supabase
       .channel("vehicles_realtime")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "vehicles" },
-        () => loadData()
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "vehicle_owners" },
-        () => loadData()
+      .on("postgres_changes", { event: "*", schema: "public", table: "vehicles" }, () => loadData())
+      .on("postgres_changes", { event: "*", schema: "public", table: "vehicle_owners" }, () =>
+        loadData(),
       )
       .subscribe();
 
@@ -91,39 +86,57 @@ export default function VehiclesScreen() {
 
   async function onSubmit(values: VehicleForm) {
     if (editing) {
-      const { error } = await (supabase
-        .from("vehicles") as any)
+      const { error } = await (supabase.from("vehicles") as any)
         .update({
           plate_number: values.plate_number.trim(),
           owner_id: values.owner_id,
           vehicle_type: values.vehicle_type,
         })
         .eq("vehicle_id", editing.vehicle_id);
-      if (!error) {
-        await logAction("Update Vehicle", `Updated vehicle ${values.plate_number}`);
+      if (error) {
+        setErrorMsg(`Could not update vehicle: ${error.message}`);
+        return;
       }
+      await logAction("Update Vehicle", `Updated vehicle ${values.plate_number}`);
     } else {
       const { error } = await (supabase.from("vehicles") as any).insert({
         plate_number: values.plate_number.trim(),
         owner_id: values.owner_id,
         vehicle_type: values.vehicle_type,
+        status: "Outside",
       });
-      if (!error) {
-        await logAction("Register Vehicle", `Registered vehicle ${values.plate_number}`);
+      if (error) {
+        setErrorMsg(`Could not register vehicle: ${error.message}`);
+        return;
       }
+      await logAction("Register Vehicle", `Registered vehicle ${values.plate_number}`);
     }
     setDialogVisible(false);
     loadData();
   }
 
   async function handleDelete() {
-    if (!editing) return;
-    const { error } = await supabase.from("vehicles").delete().eq("vehicle_id", editing.vehicle_id);
-    if (!error) {
-      await logAction("Delete Vehicle", `Deleted vehicle ${editing.plate_number}`);
-      setDialogVisible(false);
-      loadData();
+    if (!editing) {
+      return;
     }
+    const { data, error } = await supabase
+      .from("vehicles")
+      .delete()
+      .eq("vehicle_id", editing.vehicle_id)
+      .select("vehicle_id");
+
+    if (error) {
+      setErrorMsg(`Could not delete vehicle: ${error.message}`);
+      return;
+    }
+    if (!data?.length) {
+      setErrorMsg("Nothing was deleted — this vehicle still has parking records attached.");
+      return;
+    }
+
+    await logAction("Delete Vehicle", `Deleted vehicle ${editing.plate_number}`);
+    setDialogVisible(false);
+    loadData();
   }
 
   return (
@@ -134,7 +147,9 @@ export default function VehiclesScreen() {
         renderItem={({ item }) => (
           <List.Item
             title={item.plate_number}
-            description={`${item.vehicle_type}${item.owner ? " · " + item.owner.fname + " " + item.owner.lname : ""}`}
+            description={`${item.vehicle_type}${
+              item.owner ? " · " + item.owner.fname + " " + item.owner.lname : ""
+            }`}
             left={(props) => <List.Icon {...props} icon="car" />}
             right={() => (
               <View style={styles.pillWrap}>
@@ -149,8 +164,13 @@ export default function VehiclesScreen() {
       <FAB icon="plus" style={styles.fab} onPress={openCreate} label="Register Vehicle" />
 
       <Portal>
-        <Dialog visible={dialogVisible} onDismiss={() => setDialogVisible(false)} style={styles.dialog}>
-          <Dialog.Title style={styles.dialogTitle}>{editing ? "Edit Vehicle" : "Register Vehicle"}</Dialog.Title>
+        <Dialog
+          visible={dialogVisible}
+          onDismiss={() => setDialogVisible(false)}
+          style={styles.dialog}>
+          <Dialog.Title style={styles.dialogTitle}>
+            {editing ? "Edit Vehicle" : "Register Vehicle"}
+          </Dialog.Title>
           <Dialog.Content style={{ gap: 12 }}>
             <Controller
               control={control}
@@ -170,35 +190,45 @@ export default function VehiclesScreen() {
             />
 
             <View>
-              <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>Vehicle Type</Text>
+              <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>
+                Vehicle Type
+              </Text>
               <Button
                 mode="outlined"
                 icon="menu-down"
                 contentStyle={{ flexDirection: "row-reverse", justifyContent: "space-between" }}
                 onPress={() => setTypeSelectVisible(true)}
                 textColor="#0F172A"
-                style={styles.pickerButton}
-              >
+                style={styles.pickerButton}>
                 {selectedType || "Select Vehicle Type"}
               </Button>
-              {errors.vehicle_type && <Text style={{ color: "#DC2626", fontSize: 12, marginTop: 4 }}>{errors.vehicle_type.message}</Text>}
+              {errors.vehicle_type && (
+                <Text style={{ color: "#DC2626", fontSize: 12, marginTop: 4 }}>
+                  {errors.vehicle_type.message}
+                </Text>
+              )}
             </View>
 
             <View>
-              <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>Vehicle Owner</Text>
+              <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>
+                Vehicle Owner
+              </Text>
               <Button
                 mode="outlined"
                 icon="account"
                 contentStyle={{ flexDirection: "row-reverse", justifyContent: "space-between" }}
                 onPress={() => setOwnerSelectVisible(true)}
                 textColor="#0F172A"
-                style={styles.pickerButton}
-              >
+                style={styles.pickerButton}>
                 {selectedOwner
                   ? `${selectedOwner.fname} ${selectedOwner.lname} (${selectedOwner.type})`
                   : "Select Owner"}
               </Button>
-              {errors.owner_id && <Text style={{ color: "#DC2626", fontSize: 12, marginTop: 4 }}>{errors.owner_id.message}</Text>}
+              {errors.owner_id && (
+                <Text style={{ color: "#DC2626", fontSize: 12, marginTop: 4 }}>
+                  {errors.owner_id.message}
+                </Text>
+              )}
             </View>
           </Dialog.Content>
           <Dialog.Actions>
@@ -207,13 +237,20 @@ export default function VehiclesScreen() {
                 Delete
               </Button>
             )}
-            <Button textColor="#64748B" onPress={() => setDialogVisible(false)}>Cancel</Button>
-            <Button mode="contained" buttonColor="#0267D2" onPress={handleSubmit(onSubmit)}>Save</Button>
+            <Button textColor="#64748B" onPress={() => setDialogVisible(false)}>
+              Cancel
+            </Button>
+            <Button mode="contained" buttonColor="#0267D2" onPress={handleSubmit(onSubmit)}>
+              Save
+            </Button>
           </Dialog.Actions>
         </Dialog>
 
         {/* Vehicle Type Picker Dialog */}
-        <Dialog visible={typeSelectVisible} onDismiss={() => setTypeSelectVisible(false)} style={styles.dialog}>
+        <Dialog
+          visible={typeSelectVisible}
+          onDismiss={() => setTypeSelectVisible(false)}
+          style={styles.dialog}>
           <Dialog.Title style={styles.dialogTitle}>Select Vehicle Type</Dialog.Title>
           <Dialog.ScrollArea style={{ maxHeight: 350, paddingHorizontal: 0 }}>
             <FlatList
@@ -222,7 +259,9 @@ export default function VehiclesScreen() {
               renderItem={({ item }) => (
                 <List.Item
                   title={item}
-                  titleStyle={selectedType === item ? { color: "#0267D2", fontWeight: "700" } : undefined}
+                  titleStyle={
+                    selectedType === item ? { color: "#0267D2", fontWeight: "700" } : undefined
+                  }
                   left={(props) => (
                     <List.Icon
                       {...props}
@@ -239,12 +278,17 @@ export default function VehiclesScreen() {
             />
           </Dialog.ScrollArea>
           <Dialog.Actions>
-            <Button textColor="#0267D2" onPress={() => setTypeSelectVisible(false)}>Close</Button>
+            <Button textColor="#0267D2" onPress={() => setTypeSelectVisible(false)}>
+              Close
+            </Button>
           </Dialog.Actions>
         </Dialog>
 
         {/* Owner Picker Dialog */}
-        <Dialog visible={ownerSelectVisible} onDismiss={() => setOwnerSelectVisible(false)} style={styles.dialog}>
+        <Dialog
+          visible={ownerSelectVisible}
+          onDismiss={() => setOwnerSelectVisible(false)}
+          style={styles.dialog}>
           <Dialog.Title style={styles.dialogTitle}>Select Owner</Dialog.Title>
           <Dialog.ScrollArea style={{ maxHeight: 400, paddingHorizontal: 0 }}>
             <FlatList
@@ -254,7 +298,11 @@ export default function VehiclesScreen() {
                 <List.Item
                   title={`${o.fname} ${o.lname}`}
                   description={o.type}
-                  titleStyle={selectedOwnerId === o.owner_id ? { color: "#0267D2", fontWeight: "700" } : undefined}
+                  titleStyle={
+                    selectedOwnerId === o.owner_id
+                      ? { color: "#0267D2", fontWeight: "700" }
+                      : undefined
+                  }
                   left={(props) => (
                     <List.Icon
                       {...props}
@@ -271,10 +319,16 @@ export default function VehiclesScreen() {
             />
           </Dialog.ScrollArea>
           <Dialog.Actions>
-            <Button textColor="#0267D2" onPress={() => setOwnerSelectVisible(false)}>Close</Button>
+            <Button textColor="#0267D2" onPress={() => setOwnerSelectVisible(false)}>
+              Close
+            </Button>
           </Dialog.Actions>
         </Dialog>
       </Portal>
+
+      <Snackbar visible={!!errorMsg} onDismiss={() => setErrorMsg(null)} duration={5000}>
+        {errorMsg}
+      </Snackbar>
     </View>
   );
 }

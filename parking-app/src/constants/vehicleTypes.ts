@@ -9,4 +9,4 @@ export const VEHICLE_TYPES = [
   "PICKUP",
 ] as const;
 
-export type VehicleType = typeof VEHICLE_TYPES[number];
+export type VehicleType = (typeof VEHICLE_TYPES)[number];

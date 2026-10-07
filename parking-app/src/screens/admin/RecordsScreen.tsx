@@ -1,6 +1,16 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { FlatList, StyleSheet, View } from "react-native";
-import { Button, Dialog, FAB, List, Portal, SegmentedButtons, Text, TextInput } from "react-native-paper";
+import {
+  Button,
+  Dialog,
+  FAB,
+  List,
+  Portal,
+  SegmentedButtons,
+  Snackbar,
+  Text,
+  TextInput,
+} from "react-native-paper";
 import { useForm, Controller } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -29,6 +39,7 @@ export default function RecordsScreen() {
   const [dialogVisible, setDialogVisible] = useState(false);
   const [editing, setEditing] = useState<ParkingRecord | null>(null);
   const [vehicleSelectVisible, setVehicleSelectVisible] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const { logAction } = useAuditLog();
 
   const {
@@ -51,11 +62,14 @@ export default function RecordsScreen() {
     let query = supabase
       .from("parking_records")
       .select("*, vehicle:vehicles(*, owner:vehicle_owners(*))")
-      .order("time_in", { ascending: false })
-      .limit(100);
+      .order("time_in", { ascending: false });
 
-    if (filter === "parked") query = query.eq("status", "Parked");
-    if (filter === "exited") query = query.eq("status", "Exited");
+    if (filter === "parked") {
+      query = query.eq("status", "Parked");
+    }
+    if (filter === "exited") {
+      query = query.eq("status", "Exited");
+    }
 
     const [{ data: rData, error: rError }, { data: vData }] = await Promise.all([
       query,
@@ -74,20 +88,22 @@ export default function RecordsScreen() {
     setLoading(false);
   }
 
+  const loadDataRef = useRef(loadData);
+  loadDataRef.current = loadData;
+
   useEffect(() => {
-    loadData();
+    // Always call through the ref: `loadData` closes over `search`, and the
+    // realtime callbacks below must not keep using the term that was active
+    // when the subscription was created.
+    loadDataRef.current();
 
     const channel = supabase
       .channel(`records_realtime_${filter}`)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "parking_records" },
-        () => loadData()
+      .on("postgres_changes", { event: "*", schema: "public", table: "parking_records" }, () =>
+        loadDataRef.current(),
       )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "vehicles" },
-        () => loadData()
+      .on("postgres_changes", { event: "*", schema: "public", table: "vehicles" }, () =>
+        loadDataRef.current(),
       )
       .subscribe();
 
@@ -124,37 +140,75 @@ export default function RecordsScreen() {
       time_in: values.time_in,
       time_out: values.time_out ? values.time_out : null,
       status: values.status,
-      // For manual creation, user_id would be the current admin's ID, but the schema doesn't enforce user_id from client 
-      // or we can fetch the auth session user_id. Let's fetch session.
     };
 
-    const { data: { session } } = await supabase.auth.getSession();
-    const userId = session?.user?.id;
-
     if (editing) {
-      const { error } = await (supabase
-        .from("parking_records") as any)
+      const { error } = await (supabase.from("parking_records") as any)
         .update(payload)
         .eq("record_id", editing.record_id);
-      if (!error) await logAction("Update Record", `Updated parking record for vehicle ${selectedVehicle?.plate_number}`);
+      if (error) {
+        setErrorMsg(`Could not update record: ${error.message}`);
+        return;
+      }
+      await logAction(
+        "Update Record",
+        `Updated parking record for vehicle ${selectedVehicle?.plate_number}`,
+      );
     } else {
-      const { error } = await (supabase
-        .from("parking_records") as any)
-        .insert({ ...payload, user_id: userId });
-      if (!error) await logAction("Create Record", `Manually created parking record for vehicle ${selectedVehicle?.plate_number}`);
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const userId = session?.user?.id;
+      if (!userId) {
+        setErrorMsg("Your session has expired. Sign in again, then retry.");
+        return;
+      }
+
+      const { error } = await (supabase.from("parking_records") as any).insert({
+        ...payload,
+        user_id: userId,
+      });
+      if (error) {
+        // Without this the dialog closed and the row silently never appeared.
+        setErrorMsg(`Could not create record: ${error.message}`);
+        return;
+      }
+      await logAction(
+        "Create Record",
+        `Manually created parking record for vehicle ${selectedVehicle?.plate_number}`,
+      );
     }
     setDialogVisible(false);
     loadData();
   }
 
   async function handleDelete() {
-    if (!editing) return;
-    const { error } = await supabase.from("parking_records").delete().eq("record_id", editing.record_id);
-    if (!error) {
-      await logAction("Delete Record", `Deleted parking record for vehicle ${editing.vehicle?.plate_number}`);
-      setDialogVisible(false);
-      loadData();
+    if (!editing) {
+      return;
     }
+    // `.select()` returns the rows that were actually removed, which is the
+    // only way to detect the 0-row silent no-op RLS used to cause.
+    const { data, error } = await supabase
+      .from("parking_records")
+      .delete()
+      .eq("record_id", editing.record_id)
+      .select("record_id");
+
+    if (error) {
+      setErrorMsg(`Could not delete record: ${error.message}`);
+      return;
+    }
+    if (!data?.length) {
+      setErrorMsg("Nothing was deleted — you may not have permission to remove records.");
+      return;
+    }
+
+    await logAction(
+      "Delete Record",
+      `Deleted parking record for vehicle ${editing.vehicle?.plate_number}`,
+    );
+    setDialogVisible(false);
+    loadData();
   }
 
   return (
@@ -195,24 +249,34 @@ export default function RecordsScreen() {
       <FAB icon="plus" style={styles.fab} onPress={openCreate} label="Add Record" />
 
       <Portal>
-        <Dialog visible={dialogVisible} onDismiss={() => setDialogVisible(false)} style={styles.dialog}>
-          <Dialog.Title style={styles.dialogTitle}>{editing ? "Edit Record" : "New Parking Record"}</Dialog.Title>
+        <Dialog
+          visible={dialogVisible}
+          onDismiss={() => setDialogVisible(false)}
+          style={styles.dialog}>
+          <Dialog.Title style={styles.dialogTitle}>
+            {editing ? "Edit Record" : "New Parking Record"}
+          </Dialog.Title>
           <Dialog.Content style={{ gap: 12 }}>
             <View>
-              <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>Vehicle</Text>
+              <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>
+                Vehicle
+              </Text>
               <Button
                 mode="outlined"
                 icon="car"
                 contentStyle={{ flexDirection: "row-reverse", justifyContent: "space-between" }}
                 onPress={() => setVehicleSelectVisible(true)}
                 textColor="#0F172A"
-                style={{ borderColor: "#CBD5E1", borderRadius: 8 }}
-              >
+                style={{ borderColor: "#CBD5E1", borderRadius: 8 }}>
                 {selectedVehicle
                   ? `${selectedVehicle.plate_number} (${selectedVehicle.vehicle_type})`
                   : "Select Vehicle"}
               </Button>
-              {errors.vehicle_id && <Text style={{ color: "#DC2626", fontSize: 12, marginTop: 4 }}>{errors.vehicle_id.message}</Text>}
+              {errors.vehicle_id && (
+                <Text style={{ color: "#DC2626", fontSize: 12, marginTop: 4 }}>
+                  {errors.vehicle_id.message}
+                </Text>
+              )}
             </View>
 
             <Controller
@@ -262,16 +326,27 @@ export default function RecordsScreen() {
               )}
             />
           </Dialog.Content>
-          <Dialog.Actions style={editing ? { justifyContent: 'space-between' } : undefined}>
-            {editing && <Button textColor="#DC2626" onPress={handleDelete}>Delete</Button>}
-            <View style={{ flexDirection: 'row', gap: 8 }}>
-              <Button textColor="#64748B" onPress={() => setDialogVisible(false)}>Cancel</Button>
-              <Button mode="contained" buttonColor="#0267D2" onPress={handleSubmit(onSubmit)}>Save</Button>
+          <Dialog.Actions style={editing ? { justifyContent: "space-between" } : undefined}>
+            {editing && (
+              <Button textColor="#DC2626" onPress={handleDelete}>
+                Delete
+              </Button>
+            )}
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              <Button textColor="#64748B" onPress={() => setDialogVisible(false)}>
+                Cancel
+              </Button>
+              <Button mode="contained" buttonColor="#0267D2" onPress={handleSubmit(onSubmit)}>
+                Save
+              </Button>
             </View>
           </Dialog.Actions>
         </Dialog>
 
-        <Dialog visible={vehicleSelectVisible} onDismiss={() => setVehicleSelectVisible(false)} style={styles.dialog}>
+        <Dialog
+          visible={vehicleSelectVisible}
+          onDismiss={() => setVehicleSelectVisible(false)}
+          style={styles.dialog}>
           <Dialog.Title style={styles.dialogTitle}>Select Vehicle</Dialog.Title>
           <Dialog.ScrollArea style={{ maxHeight: 400, paddingHorizontal: 0 }}>
             <FlatList
@@ -281,7 +356,11 @@ export default function RecordsScreen() {
                 <List.Item
                   title={v.plate_number}
                   description={`${v.vehicle_type} · ${v.owner?.fname} ${v.owner?.lname}`}
-                  titleStyle={selectedVehicleId === v.vehicle_id ? { color: "#0267D2", fontWeight: "700" } : undefined}
+                  titleStyle={
+                    selectedVehicleId === v.vehicle_id
+                      ? { color: "#0267D2", fontWeight: "700" }
+                      : undefined
+                  }
                   left={(props) => (
                     <List.Icon
                       {...props}
@@ -298,10 +377,16 @@ export default function RecordsScreen() {
             />
           </Dialog.ScrollArea>
           <Dialog.Actions>
-            <Button textColor="#0267D2" onPress={() => setVehicleSelectVisible(false)}>Close</Button>
+            <Button textColor="#0267D2" onPress={() => setVehicleSelectVisible(false)}>
+              Close
+            </Button>
           </Dialog.Actions>
         </Dialog>
       </Portal>
+
+      <Snackbar visible={!!errorMsg} onDismiss={() => setErrorMsg(null)} duration={5000}>
+        {errorMsg}
+      </Snackbar>
     </View>
   );
 }
@@ -316,5 +401,3 @@ const styles = StyleSheet.create({
   dialog: { backgroundColor: "#FFFFFF", borderRadius: 16 },
   dialogTitle: { fontWeight: "800", color: "#0B192C" },
 });
-
-

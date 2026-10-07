@@ -17,8 +17,21 @@ import { z } from "zod";
 import { supabase } from "@/lib/supabase";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import type { AppUser, UserRole } from "@/types/database";
-import Config from "react-native-config";
-import { createClient } from "@supabase/supabase-js";
+
+/** The edge function returns its own message; supabase-js hides it behind a
+ * generic "non-2xx status code" error, so pull the real one out of the body. */
+async function invokeError(error: { message: string; context?: unknown }): Promise<string> {
+  try {
+    const ctx = error.context as { json?: () => Promise<unknown> } | undefined;
+    const body = (await ctx?.json?.()) as { error?: string } | null;
+    if (body?.error) {
+      return body.error;
+    }
+  } catch {
+    // fall through to the generic message
+  }
+  return error.message;
+}
 
 const userSchema = z.object({
   full_name: z.string().min(1, "Full name is required"),
@@ -49,7 +62,9 @@ export default function UsersScreen() {
 
   async function loadUsers() {
     const { data, error } = await supabase.from("users").select("*").order("full_name");
-    if (!error) setUsers((data as AppUser[]) ?? []);
+    if (!error) {
+      setUsers((data as AppUser[]) ?? []);
+    }
   }
 
   useEffect(() => {
@@ -57,11 +72,7 @@ export default function UsersScreen() {
 
     const channel = supabase
       .channel("users_realtime")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "users" },
-        () => loadUsers()
-      )
+      .on("postgres_changes", { event: "*", schema: "public", table: "users" }, () => loadUsers())
       .subscribe();
 
     return () => {
@@ -88,19 +99,16 @@ export default function UsersScreen() {
   }
 
   async function onSubmit(values: UserForm) {
-    if (!Config.SUPABASE_SERVICE_ROLE_KEY) {
-      setErrorMsg("Service Role Key is missing in .env. Rebuild the app after adding it.");
-      return;
-    }
-
-    const adminClient = createClient(Config.SUPABASE_URL!, Config.SUPABASE_SERVICE_ROLE_KEY!);
-
     if (editing) {
-      const { error: profileError } = await adminClient.from("users").update({
-        full_name: values.full_name,
-        role: values.role,
-        contact_no: values.contact_no || null,
-      }).eq("id", editing.id);
+      // RLS already lets an admin edit profiles, so no privileged key needed.
+      const { error: profileError } = await supabase
+        .from("users")
+        .update({
+          full_name: values.full_name,
+          role: values.role,
+          contact_no: values.contact_no || null,
+        })
+        .eq("id", editing.id);
 
       if (profileError) {
         setErrorMsg(profileError.message);
@@ -113,56 +121,48 @@ export default function UsersScreen() {
         setErrorMsg("Email and password are required for new accounts");
         return;
       }
-      
-      // 1. Create the Auth User
-      const { data: created, error: createError } = await adminClient.auth.admin.createUser({
-        email: values.email,
-        password: values.password,
-        email_confirm: true,
+
+      // Auth user + profile row are created (and rolled back) server-side by
+      // the create-user edge function, which is the only place the service
+      // role key exists.
+      const { error } = await supabase.functions.invoke("create-user", {
+        body: {
+          action: "create",
+          email: values.email,
+          password: values.password,
+          full_name: values.full_name,
+          role: values.role,
+          contact_no: values.contact_no || null,
+        },
       });
 
-      if (createError || !created.user) {
-        setErrorMsg(createError?.message ?? "User creation failed");
+      if (error) {
+        setErrorMsg(await invokeError(error));
         return;
       }
 
-      // 2. Create the Public Profile
-      const { error: profileError } = await adminClient.from("users").insert({
-        id: created.user.id,
-        full_name: values.full_name,
-        role: values.role,
-        contact_no: values.contact_no || null,
-      });
-
-      if (profileError) {
-        setErrorMsg(profileError.message);
-        return;
-      }
-
-      await logAction("Create User Account", `Created ${values.role} account for ${values.full_name}`);
+      await logAction(
+        "Create User Account",
+        `Created ${values.role} account for ${values.full_name}`,
+      );
     }
-    
+
     setDialogVisible(false);
     loadUsers();
   }
 
   async function handleDelete(user: AppUser) {
-    if (!Config.SUPABASE_SERVICE_ROLE_KEY) {
-      setErrorMsg("Service Role Key is missing in .env.");
+    const { error } = await supabase.functions.invoke("create-user", {
+      body: { action: "delete", user_id: user.id },
+    });
+
+    if (error) {
+      setErrorMsg(await invokeError(error));
       return;
     }
-    const adminClient = createClient(Config.SUPABASE_URL!, Config.SUPABASE_SERVICE_ROLE_KEY!);
-    
-    // Deleting the auth user automatically cascades to the public.users table if foreign keys are set,
-    // but just in case, we do both or let cascade handle it.
-    const { error } = await adminClient.auth.admin.deleteUser(user.id);
-    if (error) {
-      setErrorMsg(error.message);
-    } else {
-      await supabase.from("users").delete().eq("id", user.id);
-      await logAction("Delete User", `Deleted account for ${user.full_name}`);
-      loadUsers();
-    }
+
+    await logAction("Delete User", `Deleted account for ${user.full_name}`);
+    loadUsers();
   }
 
   return (
@@ -173,22 +173,35 @@ export default function UsersScreen() {
         renderItem={({ item }) => (
           <List.Item
             title={item.full_name}
-            description={`${item.role.toUpperCase()}${item.contact_no ? " · " + item.contact_no : ""}`}
-            left={(props) => <List.Icon {...props} icon={item.role === "admin" ? "shield-account" : "account"} />}
+            description={`${item.role.toUpperCase()}${
+              item.contact_no ? " · " + item.contact_no : ""
+            }`}
+            left={(props) => (
+              <List.Icon {...props} icon={item.role === "admin" ? "shield-account" : "account"} />
+            )}
             onPress={() => openEdit(item)}
             right={(props) => (
-              <IconButton icon="delete-outline" iconColor={props.color} onPress={() => handleDelete(item)} />
+              <IconButton
+                icon="delete-outline"
+                iconColor={props.color}
+                onPress={() => handleDelete(item)}
+              />
             )}
           />
         )}
-        ItemSeparatorComponent={List.Item}
+        ItemSeparatorComponent={ItemSeparator}
       />
 
       <FAB icon="plus" style={styles.fab} onPress={openCreate} label="Add Account" />
 
       <Portal>
-        <Dialog visible={dialogVisible} onDismiss={() => setDialogVisible(false)} style={styles.dialog}>
-          <Dialog.Title style={styles.dialogTitle}>{editing ? "Edit User" : "New User Account"}</Dialog.Title>
+        <Dialog
+          visible={dialogVisible}
+          onDismiss={() => setDialogVisible(false)}
+          style={styles.dialog}>
+          <Dialog.Title style={styles.dialogTitle}>
+            {editing ? "Edit User" : "New User Account"}
+          </Dialog.Title>
           <Dialog.Content style={{ gap: 10 }}>
             <Controller
               control={control}
@@ -281,8 +294,12 @@ export default function UsersScreen() {
             />
           </Dialog.Content>
           <Dialog.Actions>
-            <Button textColor="#64748B" onPress={() => setDialogVisible(false)}>Cancel</Button>
-            <Button mode="contained" buttonColor="#0267D2" onPress={handleSubmit(onSubmit)}>{editing ? "Save" : "Create"}</Button>
+            <Button textColor="#64748B" onPress={() => setDialogVisible(false)}>
+              Cancel
+            </Button>
+            <Button mode="contained" buttonColor="#0267D2" onPress={handleSubmit(onSubmit)}>
+              {editing ? "Save" : "Create"}
+            </Button>
           </Dialog.Actions>
         </Dialog>
       </Portal>
@@ -294,8 +311,11 @@ export default function UsersScreen() {
   );
 }
 
+const ItemSeparator = () => <View style={styles.separator} />;
+
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: "#F8FAFC" },
+  separator: { height: 1, backgroundColor: "#F1F5F9", marginHorizontal: 16 },
   fab: { position: "absolute", right: 16, bottom: 16, backgroundColor: "#0267D2" },
   dialog: { backgroundColor: "#FFFFFF", borderRadius: 16 },
   dialogTitle: { fontWeight: "800", color: "#0B192C" },

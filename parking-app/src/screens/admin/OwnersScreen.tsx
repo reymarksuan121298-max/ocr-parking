@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { FlatList, StyleSheet, View } from "react-native";
+import { Alert, FlatList, StyleSheet, View } from "react-native";
 import {
   Button,
   Dialog,
@@ -7,6 +7,7 @@ import {
   IconButton,
   List,
   Portal,
+  Snackbar,
   Text,
   TextInput,
 } from "react-native-paper";
@@ -33,6 +34,7 @@ export default function OwnersScreen() {
   const [dialogVisible, setDialogVisible] = useState(false);
   const [editing, setEditing] = useState<VehicleOwner | null>(null);
   const [typePickerVisible, setTypePickerVisible] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const { logAction } = useAuditLog();
 
   const {
@@ -54,7 +56,9 @@ export default function OwnersScreen() {
       .from("vehicle_owners")
       .select("*")
       .order("lname", { ascending: true });
-    if (!error) setOwners((data as VehicleOwner[]) ?? []);
+    if (!error) {
+      setOwners((data as VehicleOwner[]) ?? []);
+    }
   }
 
   useEffect(() => {
@@ -62,10 +66,8 @@ export default function OwnersScreen() {
 
     const channel = supabase
       .channel("owners_realtime")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "vehicle_owners" },
-        () => loadOwners()
+      .on("postgres_changes", { event: "*", schema: "public", table: "vehicle_owners" }, () =>
+        loadOwners(),
       )
       .subscribe();
 
@@ -101,28 +103,60 @@ export default function OwnersScreen() {
       type: values.type,
     };
     if (editing) {
-      const { error } = await (supabase
-        .from("vehicle_owners") as any)
+      const { error } = await (supabase.from("vehicle_owners") as any)
         .update(payload)
         .eq("owner_id", editing.owner_id);
-      if (!error) await logAction("Update Owner", `Updated owner ${payload.fname} ${payload.lname}`);
+      if (error) {
+        setErrorMsg(`Could not update owner: ${error.message}`);
+        return;
+      }
+      await logAction("Update Owner", `Updated owner ${payload.fname} ${payload.lname}`);
     } else {
       const { error } = await (supabase.from("vehicle_owners") as any).insert(payload);
-      if (!error) await logAction("Create Owner", `Created owner ${payload.fname} ${payload.lname}`);
+      if (error) {
+        setErrorMsg(`Could not create owner: ${error.message}`);
+        return;
+      }
+      await logAction("Create Owner", `Created owner ${payload.fname} ${payload.lname}`);
     }
     setDialogVisible(false);
     loadOwners();
   }
 
   async function handleDelete(owner: VehicleOwner) {
-    const { error } = await supabase
-      .from("vehicle_owners")
-      .delete()
-      .eq("owner_id", owner.owner_id);
-    if (!error) {
-      await logAction("Delete Owner", `Removed owner ${owner.fname} ${owner.lname}`);
-      loadOwners();
-    }
+    // `vehicles.owner_id` cascades, so this silently destroys every vehicle the
+    // owner has (unless one has parking records, in which case the whole
+    // delete fails). Make that explicit before proceeding.
+    Alert.alert(
+      "Delete owner?",
+      `${owner.fname} ${owner.lname} and all vehicles registered to them will be removed. This cannot be undone.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            const { data, error } = await supabase
+              .from("vehicle_owners")
+              .delete()
+              .eq("owner_id", owner.owner_id)
+              .select("owner_id");
+
+            if (error) {
+              setErrorMsg(`Could not delete owner: ${error.message}`);
+              return;
+            }
+            if (!data?.length) {
+              setErrorMsg("Nothing was deleted — remove this owner's vehicles and records first.");
+              return;
+            }
+
+            await logAction("Delete Owner", `Removed owner ${owner.fname} ${owner.lname}`);
+            loadOwners();
+          },
+        },
+      ],
+    );
   }
 
   return (
@@ -137,7 +171,11 @@ export default function OwnersScreen() {
             onPress={() => openEdit(item)}
             left={(props) => <List.Icon {...props} icon="account" />}
             right={(props) => (
-              <IconButton icon="delete-outline" iconColor={props.color} onPress={() => handleDelete(item)} />
+              <IconButton
+                icon="delete-outline"
+                iconColor={props.color}
+                onPress={() => handleDelete(item)}
+              />
             )}
           />
         )}
@@ -146,8 +184,13 @@ export default function OwnersScreen() {
       <FAB icon="plus" style={styles.fab} onPress={openCreate} label="Add Owner" />
 
       <Portal>
-        <Dialog visible={dialogVisible} onDismiss={() => setDialogVisible(false)} style={styles.dialog}>
-          <Dialog.Title style={styles.dialogTitle}>{editing ? "Edit Owner" : "New Vehicle Owner"}</Dialog.Title>
+        <Dialog
+          visible={dialogVisible}
+          onDismiss={() => setDialogVisible(false)}
+          style={styles.dialog}>
+          <Dialog.Title style={styles.dialogTitle}>
+            {editing ? "Edit Owner" : "New Vehicle Owner"}
+          </Dialog.Title>
           <Dialog.Content style={{ gap: 12 }}>
             <Controller
               control={control}
@@ -210,27 +253,35 @@ export default function OwnersScreen() {
             />
 
             <View>
-              <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>Owner Category</Text>
+              <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>
+                Owner Category
+              </Text>
               <Button
                 mode="outlined"
                 icon="menu-down"
                 contentStyle={{ flexDirection: "row-reverse", justifyContent: "space-between" }}
                 onPress={() => setTypePickerVisible(true)}
                 textColor="#0F172A"
-                style={styles.pickerButton}
-              >
+                style={styles.pickerButton}>
                 {selectedType}
               </Button>
             </View>
           </Dialog.Content>
           <Dialog.Actions>
-            <Button textColor="#64748B" onPress={() => setDialogVisible(false)}>Cancel</Button>
-            <Button mode="contained" buttonColor="#0267D2" onPress={handleSubmit(onSubmit)}>Save</Button>
+            <Button textColor="#64748B" onPress={() => setDialogVisible(false)}>
+              Cancel
+            </Button>
+            <Button mode="contained" buttonColor="#0267D2" onPress={handleSubmit(onSubmit)}>
+              Save
+            </Button>
           </Dialog.Actions>
         </Dialog>
 
         {/* Owner Category Picker Dialog */}
-        <Dialog visible={typePickerVisible} onDismiss={() => setTypePickerVisible(false)} style={styles.dialog}>
+        <Dialog
+          visible={typePickerVisible}
+          onDismiss={() => setTypePickerVisible(false)}
+          style={styles.dialog}>
           <Dialog.Title style={styles.dialogTitle}>Select Category</Dialog.Title>
           <Dialog.ScrollArea style={{ maxHeight: 260, paddingHorizontal: 0 }}>
             <FlatList
@@ -239,7 +290,9 @@ export default function OwnersScreen() {
               renderItem={({ item }) => (
                 <List.Item
                   title={item}
-                  titleStyle={selectedType === item ? { color: "#0267D2", fontWeight: "700" } : undefined}
+                  titleStyle={
+                    selectedType === item ? { color: "#0267D2", fontWeight: "700" } : undefined
+                  }
                   left={(props) => (
                     <List.Icon
                       {...props}
@@ -256,10 +309,16 @@ export default function OwnersScreen() {
             />
           </Dialog.ScrollArea>
           <Dialog.Actions>
-            <Button textColor="#0267D2" onPress={() => setTypePickerVisible(false)}>Close</Button>
+            <Button textColor="#0267D2" onPress={() => setTypePickerVisible(false)}>
+              Close
+            </Button>
           </Dialog.Actions>
         </Dialog>
       </Portal>
+
+      <Snackbar visible={!!errorMsg} onDismiss={() => setErrorMsg(null)} duration={5000}>
+        {errorMsg}
+      </Snackbar>
     </View>
   );
 }

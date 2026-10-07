@@ -13,28 +13,53 @@ interface DayCount {
 export default function ReportsScreen() {
   const [entryData, setEntryData] = useState<DayCount[]>([]);
   const [loading, setLoading] = useState(true);
-
-  async function loadWeeklyEntries() {
-    setLoading(true);
-    const days = Array.from({ length: 7 }).map((_, i) => subDays(new Date(), 6 - i));
-
-    const counts = await Promise.all(
-      days.map(async (day) => {
-        const { count } = await supabase
-          .from("parking_records")
-          .select("*", { count: "exact", head: true })
-          .gte("time_in", startOfDay(day).toISOString())
-          .lte("time_in", endOfDay(day).toISOString());
-        return { label: format(day, "EEE"), value: count ?? 0 };
-      })
-    );
-
-    setEntryData(counts);
-    setLoading(false);
-  }
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    // 7 queries run in parallel; guard against the screen unmounting (tab
+    // switch) before they all settle, so we never setState on a dead screen.
+    let cancelled = false;
+
+    async function loadWeeklyEntries() {
+      const days = Array.from({ length: 7 }).map((_, i) => subDays(new Date(), 6 - i));
+
+      try {
+        const counts = await Promise.all(
+          days.map(async (day) => {
+            const { count, error: dayError } = await supabase
+              .from("parking_records")
+              .select("*", { count: "exact", head: true })
+              .gte("time_in", startOfDay(day).toISOString())
+              .lte("time_in", endOfDay(day).toISOString());
+            if (dayError) {
+              throw dayError;
+            }
+            return { label: format(day, "EEE"), value: count ?? 0 };
+          }),
+        );
+
+        if (cancelled) {
+          return;
+        }
+        setEntryData(counts);
+        setError(null);
+      } catch {
+        // Previously every failure rendered as an all-zero chart.
+        if (!cancelled) {
+          setError("Could not load the weekly report. Pull away and come back to retry.");
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
     loadWeeklyEntries();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   return (
@@ -46,7 +71,15 @@ export default function ReportsScreen() {
         Vehicle entries logged per day, last 7 days
       </Text>
 
-      {!loading && (
+      {error ? (
+        <View style={styles.errorWrap}>
+          <Text variant="bodyMedium" style={styles.error}>
+            {error}
+          </Text>
+        </View>
+      ) : null}
+
+      {!loading && !error && (
         <View style={styles.chartWrap}>
           <BarChart
             data={entryData.map((d) => ({ value: d.value, label: d.label }))}
@@ -81,4 +114,12 @@ const styles = StyleSheet.create({
     borderColor: "#E2E8F0",
   },
   note: { marginTop: 20, color: "#94A3B8" },
+  errorWrap: {
+    backgroundColor: "#FEF2F2",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#FECACA",
+    padding: 14,
+  },
+  error: { color: "#B91C1C", fontWeight: "600" },
 });

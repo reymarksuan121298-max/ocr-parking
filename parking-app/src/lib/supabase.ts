@@ -7,9 +7,21 @@ import type { Database } from "@/types/database";
 const supabaseUrl = Config.SUPABASE_URL ?? "";
 const supabaseAnonKey = Config.SUPABASE_ANON_KEY ?? "";
 
-if (!supabaseUrl) {
-  console.warn(
-    "[supabase] SUPABASE_URL is not set. Create a .env file (see .env.example) at the project root — react-native-config reads it at build time, so rebuild the native app after changing it."
+if (!supabaseUrl || !supabaseAnonKey) {
+  const missing = [
+    !supabaseUrl ? "SUPABASE_URL" : null,
+    !supabaseAnonKey ? "SUPABASE_ANON_KEY" : null,
+  ]
+    .filter(Boolean)
+    .join(" and ");
+
+  // Without this the only symptom is supabase-js's bare "supabaseUrl is
+  // required", which says nothing about how to fix it.
+  throw new Error(
+    `[supabase] ${missing} is missing from the native build. ` +
+      "Copy .env.example to .env at the project root and fill in your Supabase " +
+      "project values, then rebuild the native app — react-native-config reads " +
+      ".env at build time, so a Metro reload is not enough.",
   );
 }
 
