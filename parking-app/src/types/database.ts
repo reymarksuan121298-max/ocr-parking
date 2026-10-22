@@ -2,6 +2,12 @@ export type UserRole = "admin" | "guard";
 export type OwnerType = "Student" | "Faculty" | "Staff" | "Visitor";
 export type VehicleStatus = "Inside" | "Outside" | "Parked";
 export type ParkingStatus = "Parked" | "Exited";
+export type OcrScanAction =
+  | "pending"
+  | "entry"
+  | "exit"
+  | "unregistered"
+  | "registered";
 
 export interface AppUser {
   id: string;
@@ -52,6 +58,28 @@ export interface LogEntry {
   timestamp: string;
 }
 
+/**
+ * One row per OCR scan. Saved automatically from the guard scanner, even when
+ * the plate is not registered, so no scan result is ever lost.
+ */
+export interface OcrScan {
+  scan_id: string;
+  user_id: string | null;
+  vehicle_id: string | null;
+  plate_number: string;
+  plate_format: string | null;
+  plate_type: string | null;
+  vehicle_type: string | null;
+  confidence: string;
+  confidence_score: number;
+  raw_text: string | null;
+  image_path: string | null;
+  matched: boolean;
+  action: OcrScanAction;
+  parking_record_id: string | null;
+  created_at: string;
+}
+
 // Minimal PostgREST-shaped Database type so supabase-js generics are useful
 // without requiring the full `supabase gen types` output.
 export interface Database {
@@ -77,6 +105,11 @@ export interface Database {
         Row: LogEntry;
         Insert: Omit<LogEntry, "log_id" | "timestamp"> & { log_id?: string };
         Update: Partial<LogEntry>;
+      };
+      ocr_scans: {
+        Row: OcrScan;
+        Insert: Omit<OcrScan, "scan_id" | "created_at"> & { scan_id?: string };
+        Update: Partial<OcrScan>;
       };
     };
   };

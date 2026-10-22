@@ -24,7 +24,7 @@ import LogsScreen from "@/screens/admin/LogsScreen";
 
 export type GuardStackParamList = {
   Scan: undefined;
-  ConfirmPlate: { photoUri: string; ocrResult: OcrResult };
+  ConfirmPlate: { photoUri: string; ocrResult: OcrResult; scanId?: string; imagePath?: string | null };
   LiveStatus: undefined;
   Alerts: { flaggedPlate?: string; photoUri?: string } | undefined;
 };

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { supabase } from "@/lib/supabase";
+import { uploadPlateImage } from "@/lib/storage";
 import { useAuth } from "@/context/AuthContext";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import type { ParkingRecord, Vehicle } from "@/types/database";
@@ -21,25 +22,13 @@ export function useParkingRecords() {
   const { logAction } = useAuditLog();
   const [submitting, setSubmitting] = useState(false);
 
-  const uploadPlateImage = useCallback(async (localUri: string, plateNumber: string) => {
-    const fileName = `${plateNumber}-${Date.now()}.jpg`;
-    const response = await fetch(localUri);
-    const blob = await response.blob();
-    const { data, error } = await supabase.storage
-      .from("plate-images")
-      .upload(fileName, blob, { contentType: "image/jpeg" });
-    if (error) {
-      console.warn("[storage upload] failed:", error.message);
-      return null;
-    }
-    return data?.path ?? null;
-  }, []);
-
   const logEntryOrExit = useCallback(
     async (
       vehicle: Vehicle,
       photoUri?: string,
-      forcedAction?: "entry" | "exit"
+      forcedAction?: "entry" | "exit",
+      /** Already-uploaded storage path (avoids uploading the same photo twice). */
+      existingImagePath?: string | null
     ): Promise<LogEntryExitResult | null> => {
       if (!profile) return null;
       setSubmitting(true);
@@ -51,9 +40,11 @@ export function useParkingRecords() {
           .eq("status", "Parked")
           .maybeSingle();
 
-        const imagePath = photoUri
-          ? await uploadPlateImage(photoUri, vehicle.plate_number)
-          : null;
+        const imagePath =
+          existingImagePath ??
+          (photoUri
+            ? await uploadPlateImage(photoUri, vehicle.plate_number, "records")
+            : null);
 
         const isExit = forcedAction ? forcedAction === "exit" : Boolean(openRecord);
 
@@ -132,7 +123,7 @@ export function useParkingRecords() {
         setSubmitting(false);
       }
     },
-    [profile, logAction, uploadPlateImage]
+    [profile, logAction]
   );
 
   return { logEntryOrExit, submitting };

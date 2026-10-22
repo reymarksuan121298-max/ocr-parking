@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { FlatList, Image, ScrollView, StyleSheet, View } from "react-native";
 import { Banner, Button, Dialog, Divider, List, Portal, SegmentedButtons, Text, TextInput } from "react-native-paper";
 import { useForm, Controller } from "react-hook-form";
@@ -8,6 +8,7 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { GuardStackParamList } from "@/navigation/RootNavigator";
 import { useVehicleByPlate } from "@/hooks/useVehicleByPlate";
 import { useParkingRecords } from "@/hooks/useParkingRecords";
+import { useOcrScans } from "@/hooks/useOcrScans";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import { supabase } from "@/lib/supabase";
 import { VEHICLE_TYPES } from "@/constants/vehicleTypes";
@@ -55,10 +56,17 @@ const registerSchema = z.object({
 type RegisterForm = z.infer<typeof registerSchema>;
 
 export default function ConfirmPlateScreen({ route, navigation }: Props) {
-  const { photoUri, ocrResult } = route.params;
+  const { photoUri, ocrResult, scanId, imagePath } = route.params;
   const { findVehicleByPlate, loading: lookingUp } = useVehicleByPlate();
   const { logEntryOrExit, submitting } = useParkingRecords();
+  const { updateOcrScan } = useOcrScans();
   const { logAction } = useAuditLog();
+
+  const initialVehicleType =
+    ocrResult.vehicleTypeHint &&
+    (VEHICLE_TYPES as readonly string[]).includes(ocrResult.vehicleTypeHint)
+      ? ocrResult.vehicleTypeHint
+      : "CAR";
 
   const [plateNumber, setPlateNumber] = useState(ocrResult.candidatePlate ?? "");
   const [matchedVehicle, setMatchedVehicle] = useState<Vehicle | null>(null);
@@ -85,7 +93,7 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
     resolver: zodResolver(registerSchema),
     defaultValues: {
       plate_number: ocrResult.candidatePlate ?? "",
-      vehicle_type: "CAR",
+      vehicle_type: initialVehicleType,
       owner_mode: "new",
       owner_id: "",
       fname: "",
@@ -102,20 +110,34 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
   const selectedOwnerId = watch("owner_id");
   const selectedOwner = existingOwners.find((o) => o.owner_id === selectedOwnerId);
 
-  async function loadOwners() {
+  const loadOwners = useCallback(async () => {
     const { data } = await supabase
       .from("vehicle_owners")
       .select("*")
       .order("lname", { ascending: true });
     if (data) setExistingOwners(data as VehicleOwner[]);
-  }
+  }, []);
 
+  // Auto-lookup the OCR plate once, without requiring any manual input.
   useEffect(() => {
     loadOwners();
-    if (ocrResult.candidatePlate) {
-      handleLookup();
-    }
-  }, []);
+
+    const initialPlate = ocrResult.candidatePlate;
+    if (!initialPlate) return;
+
+    let active = true;
+    setChecked(true);
+    setNotFound(false);
+    findVehicleByPlate(initialPlate).then((vehicle) => {
+      if (!active) return;
+      setMatchedVehicle(vehicle);
+      setNotFound(!vehicle);
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [findVehicleByPlate, loadOwners, ocrResult.candidatePlate]);
 
   async function handleLookup() {
     if (!plateNumber.trim()) return;
@@ -128,8 +150,16 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
 
   async function handleConfirmLog() {
     if (!matchedVehicle) return;
-    const result = await logEntryOrExit(matchedVehicle, photoUri);
+    const result = await logEntryOrExit(matchedVehicle, photoUri, undefined, imagePath);
     if (result) {
+      if (scanId) {
+        await updateOcrScan(scanId, {
+          action: result.action,
+          vehicle_id: matchedVehicle.vehicle_id,
+          parking_record_id: result.record.record_id,
+          matched: true,
+        });
+      }
       navigation.navigate("LiveStatus");
     }
   }
@@ -142,7 +172,7 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
     setRegisterError(null);
     reset({
       plate_number: plateNumber.trim().toUpperCase(),
-      vehicle_type: "Motorcycle",
+      vehicle_type: initialVehicleType,
       owner_mode: "new",
       owner_id: "",
       fname: "",
@@ -204,6 +234,16 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
 
       await logAction("Guard Registered Vehicle", `Guard registered vehicle ${newVehicle.plate_number} (${newVehicle.vehicle_type})`);
 
+      if (scanId) {
+        await updateOcrScan(scanId, {
+          action: "registered",
+          vehicle_id: newVehicle.vehicle_id,
+          plate_number: newVehicle.plate_number,
+          vehicle_type: newVehicle.vehicle_type,
+          matched: true,
+        });
+      }
+
       // 3. Update state
       setRegisterDialogVisible(false);
       setPlateNumber(newVehicle.plate_number);
@@ -225,6 +265,17 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
         <Banner visible icon="alert" style={styles.banner}>
           Low OCR confidence — please verify or retake the photo.
         </Banner>
+      )}
+
+      {ocrResult.plateType && (
+        <View style={styles.detectCard}>
+          <Text style={styles.detectTitle}>Detected Plate Type</Text>
+          <Text style={styles.detectValue}>{ocrResult.plateType.label}</Text>
+          <Text style={styles.detectSub}>
+            Format example: {ocrResult.plateType.example}
+            {ocrResult.vehicleTypeHint ? ` · Suggested vehicle: ${ocrResult.vehicleTypeHint}` : ""}
+          </Text>
+        </View>
       )}
 
       <Text variant="labelLarge" style={styles.label}>
@@ -278,7 +329,7 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
           <Text style={styles.notFoundText}>
             No registered vehicle matches plate "{plateNumber}".
           </Text>
-          
+
           <Button
             mode="contained"
             icon="plus-circle"
@@ -596,6 +647,17 @@ const styles = StyleSheet.create({
   container: { padding: 16, backgroundColor: "#F8FAFC" },
   photo: { width: "100%", height: 220, borderRadius: 12, marginBottom: 16 },
   banner: { marginBottom: 12, borderRadius: 8 },
+  detectCard: {
+    marginBottom: 12,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: "#EFF6FF",
+    borderWidth: 1,
+    borderColor: "#BFDBFE",
+  },
+  detectTitle: { fontSize: 11, fontWeight: "700", color: "#1D4ED8", letterSpacing: 0.6, textTransform: "uppercase" },
+  detectValue: { marginTop: 2, fontSize: 14, fontWeight: "700", color: "#0F172A" },
+  detectSub: { marginTop: 2, fontSize: 12, color: "#475569" },
   label: { marginBottom: 6 },
   input: { marginBottom: 12 },
   button: { marginTop: 8 },

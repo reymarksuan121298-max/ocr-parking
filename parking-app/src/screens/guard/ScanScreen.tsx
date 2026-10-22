@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Animated, Easing, Image, StyleSheet, View } from "react-native";
-import { ActivityIndicator, Button, Chip, Dialog, Portal, Surface, Text } from "react-native-paper";
+import { ActivityIndicator, Button, Chip, Dialog, Portal, Text } from "react-native-paper";
 import MaterialCommunityIcons from "react-native-vector-icons/MaterialCommunityIcons";
 import {
   Camera,
@@ -17,6 +17,7 @@ import { StatusPill } from "@/components/StatusPill";
 
 import { useVehicleByPlate } from "@/hooks/useVehicleByPlate";
 import { useParkingRecords } from "@/hooks/useParkingRecords";
+import { useOcrScans } from "@/hooks/useOcrScans";
 import type { Vehicle } from "@/types/database";
 
 type Props = NativeStackScreenProps<GuardStackParamList, "Scan">;
@@ -38,9 +39,12 @@ export default function ScanScreen({ navigation }: Props) {
   const [scannedOcrResult, setScannedOcrResult] = useState<OcrResult | null>(null);
   const [matchedVehicle, setMatchedVehicle] = useState<Vehicle | null>(null);
   const [loggingAction, setLoggingAction] = useState<"entry" | "exit" | null>(null);
+  const [savedScanId, setSavedScanId] = useState<string | null>(null);
+  const [scanImagePath, setScanImagePath] = useState<string | null>(null);
 
   const { findVehicleByPlate } = useVehicleByPlate();
   const { logEntryOrExit, submitting } = useParkingRecords();
+  const { saveOcrScan, updateOcrScan } = useOcrScans();
 
   // High-Tech Scanning Laser Animation
   const laserAnim = useRef(new Animated.Value(0)).current;
@@ -68,28 +72,50 @@ export default function ScanScreen({ navigation }: Props) {
       scanLoop.stop();
     }
     return () => scanLoop.stop();
-  }, [isFocused, modalVisible]);
+  }, [isFocused, modalVisible, laserAnim]);
 
   useEffect(() => {
     if (!hasPermission) requestPermission();
   }, [hasPermission, requestPermission]);
 
-  // Handle scanned plate -> open pop-up modal
-  const handleScannedPlate = async (photoUri: string, ocrResult: OcrResult) => {
-    if (!ocrResult.candidatePlate) return;
+  // Handle scanned plate -> persist scan, then open pop-up modal
+  const handleScannedPlate = useCallback(
+    async (photoUri: string, ocrResult: OcrResult) => {
+      if (!ocrResult.candidatePlate) return;
 
-    setStatusMessage(`DETECTED: ${ocrResult.candidatePlate}`);
-    const croppedUri = await cropPlateImage(photoUri, ocrResult.frame);
+      setStatusMessage(`DETECTED: ${ocrResult.candidatePlateFormatted ?? ocrResult.candidatePlate}`);
+      const croppedUri = await cropPlateImage(photoUri, ocrResult.frame);
 
-    setScannedPlate(ocrResult.candidatePlate);
-    setScannedPhotoUri(croppedUri);
-    setScannedOcrResult(ocrResult);
+      setScannedPlate(ocrResult.candidatePlate);
+      setScannedPhotoUri(croppedUri);
+      setScannedOcrResult(ocrResult);
 
-    // Look up in database
-    const vehicle = await findVehicleByPlate(ocrResult.candidatePlate);
-    setMatchedVehicle(vehicle);
-    setModalVisible(true);
-  };
+      // Look up in database
+      const vehicle = await findVehicleByPlate(ocrResult.candidatePlate);
+      setMatchedVehicle(vehicle);
+
+      // Save the scan automatically — no manual typing required. Unregistered
+      // plates are stored too so every gate scan is auditable.
+      const saved = await saveOcrScan({
+        plateNumber: ocrResult.candidatePlate,
+        plateFormat: ocrResult.plateFormat,
+        plateType: ocrResult.plateType?.label ?? null,
+        vehicleType: ocrResult.vehicleTypeHint ?? vehicle?.vehicle_type ?? null,
+        confidence: ocrResult.confidence,
+        confidenceScore: ocrResult.confidenceScore,
+        rawText: ocrResult.rawText,
+        vehicleId: vehicle?.vehicle_id ?? null,
+        matched: Boolean(vehicle),
+        action: vehicle ? "pending" : "unregistered",
+        photoUri: croppedUri,
+      });
+      setSavedScanId(saved?.scanId ?? null);
+      setScanImagePath(saved?.imagePath ?? null);
+
+      setModalVisible(true);
+    },
+    [findVehicleByPlate, saveOcrScan]
+  );
 
   // Periodic Auto-Scan loop (paused when modal is open)
   useEffect(() => {
@@ -103,7 +129,7 @@ export default function ScanScreen({ navigation }: Props) {
         const photoUri = `file://${photo.path}`;
         const ocrResult = await recognizePlate(photoUri);
 
-        if (ocrResult.candidatePlate && ocrResult.confidence === "high") {
+        if (ocrResult.candidatePlate && ocrResult.confidence !== "low") {
           clearInterval(intervalId);
           await handleScannedPlate(photoUri, ocrResult);
         } else {
@@ -119,21 +145,30 @@ export default function ScanScreen({ navigation }: Props) {
     return () => {
       clearInterval(intervalId);
     };
-  }, [isFocused, autoScanEnabled, hasPermission, device, modalVisible, findVehicleByPlate]);
+  }, [isFocused, autoScanEnabled, hasPermission, device, modalVisible, handleScannedPlate]);
 
   // Manual Capture button
   async function handleManualCapture() {
-    if (!camera.current || processing || modalVisible) return;
+    if (!camera.current || processing || modalVisible || isScanningRef.current) return;
+    isScanningRef.current = true;
     setProcessing(true);
     setStatusMessage("ANALYZING TARGET...");
     try {
       const photo = await camera.current.takePhoto({ flash: "auto" });
       const photoUri = `file://${photo.path}`;
       const ocrResult = await recognizePlate(photoUri);
-      await handleScannedPlate(photoUri, ocrResult);
+
+      if (ocrResult.candidatePlate) {
+        await handleScannedPlate(photoUri, ocrResult);
+      } else if (ocrResult.plateType?.id === "temporary") {
+        setStatusMessage("TEMPORARY PLATE DETECTED — REGISTER VEHICLE");
+      } else {
+        setStatusMessage("NO PLATE DETECTED. ALIGN & RETRY.");
+      }
     } catch (err) {
       setStatusMessage("SCAN FAILED. RETRY.");
     } finally {
+      isScanningRef.current = false;
       setProcessing(false);
     }
   }
@@ -142,20 +177,43 @@ export default function ScanScreen({ navigation }: Props) {
   async function handleCommitLog(targetVehicle: Vehicle, forceAction?: "entry" | "exit") {
     const action = forceAction ?? (targetVehicle.status === "Parked" ? "exit" : "entry");
     setLoggingAction(action);
-    const result = await logEntryOrExit(targetVehicle, scannedPhotoUri ?? undefined, action);
+    const result = await logEntryOrExit(
+      targetVehicle,
+      scannedPhotoUri ?? undefined,
+      action,
+      scanImagePath
+    );
+
+    if (result && savedScanId) {
+      await updateOcrScan(savedScanId, {
+        action,
+        vehicle_id: targetVehicle.vehicle_id,
+        parking_record_id: result.record.record_id,
+        matched: true,
+        vehicle_type: targetVehicle.vehicle_type,
+      });
+    }
+
     setLoggingAction(null);
     if (result) {
       setModalVisible(false);
+      resetScanState();
       navigation.navigate("LiveStatus");
     }
   }
 
-  function handleDismissModal() {
-    setModalVisible(false);
+  function resetScanState() {
     setMatchedVehicle(null);
     setScannedPhotoUri(null);
     setScannedOcrResult(null);
+    setSavedScanId(null);
+    setScanImagePath(null);
     setStatusMessage("ALIGN VEHICLE / PLATE IN VIEW");
+  }
+
+  function handleDismissModal() {
+    setModalVisible(false);
+    resetScanState();
   }
 
   function handleNavigateToConfirm() {
@@ -164,6 +222,8 @@ export default function ScanScreen({ navigation }: Props) {
       navigation.navigate("ConfirmPlate", {
         photoUri: scannedPhotoUri,
         ocrResult: scannedOcrResult,
+        scanId: savedScanId ?? undefined,
+        imagePath: scanImagePath,
       });
     }
   }
@@ -227,7 +287,7 @@ export default function ScanScreen({ navigation }: Props) {
         <View style={styles.maskTop} />
         <View style={styles.maskMiddleRow}>
           <View style={styles.maskSide} />
-          
+
           <View style={styles.reticleContainer}>
             {/* Outer Biometric Brackets */}
             <View style={[styles.corner, styles.topLeft]} />
@@ -312,8 +372,50 @@ export default function ScanScreen({ navigation }: Props) {
             {/* License Plate Display */}
             <View style={styles.plateBanner}>
               <Text style={styles.plateBannerLabel}>LICENSE PLATE</Text>
-              <Text style={styles.plateBannerText}>{scannedPlate}</Text>
+              <Text style={styles.plateBannerText}>
+                {scannedOcrResult?.candidatePlateFormatted ?? scannedPlate}
+              </Text>
             </View>
+
+            {/* OCR detection details — filled in automatically */}
+            {scannedOcrResult && (
+              <View style={styles.detectedTypeCard}>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Plate Type:</Text>
+                  <Text style={styles.detailValue}>
+                    {scannedOcrResult.plateType?.label ?? "Unrecognized format"}
+                  </Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>OCR Confidence:</Text>
+                  <Text
+                    style={[
+                      styles.detailValue,
+                      { color: scannedOcrResult.confidence === "high" ? "#059669" : "#D97706" },
+                    ]}
+                  >
+                    {scannedOcrResult.confidence.toUpperCase()} ({scannedOcrResult.confidenceScore})
+                  </Text>
+                </View>
+                <View style={styles.detailRow}>
+                  <Text style={styles.detailLabel}>Database:</Text>
+                  <Text
+                    style={[
+                      styles.detailValue,
+                      { color: savedScanId ? "#059669" : "#DC2626" },
+                    ]}
+                  >
+                    {savedScanId ? "SCAN SAVED" : "NOT SAVED"}
+                  </Text>
+                </View>
+                {!matchedVehicle && scannedOcrResult.vehicleTypeHint && (
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>Detected Vehicle:</Text>
+                    <Text style={styles.detailValue}>{scannedOcrResult.vehicleTypeHint}</Text>
+                  </View>
+                )}
+              </View>
+            )}
 
             {matchedVehicle ? (
               <View style={styles.vehicleDetailsCard}>
@@ -336,7 +438,11 @@ export default function ScanScreen({ navigation }: Props) {
               <View style={styles.unregisteredBox}>
                 <MaterialCommunityIcons name="alert-circle-outline" size={24} color="#DC2626" />
                 <Text style={styles.unregisteredText}>
-                  Plate <Text style={{ fontWeight: "800" }}>{scannedPlate}</Text> is not in the registry.
+                  Plate{" "}
+                  <Text style={{ fontWeight: "800" }}>
+                    {scannedOcrResult?.candidatePlateFormatted ?? scannedPlate}
+                  </Text>{" "}
+                  is not in the registry.
                 </Text>
               </View>
             )}
@@ -675,6 +781,14 @@ const styles = StyleSheet.create({
     padding: 12,
     borderWidth: 1,
     borderColor: "#E2E8F0",
+    gap: 6,
+  },
+  detectedTypeCard: {
+    backgroundColor: "#EFF6FF",
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: "#BFDBFE",
     gap: 6,
   },
   detailRow: {

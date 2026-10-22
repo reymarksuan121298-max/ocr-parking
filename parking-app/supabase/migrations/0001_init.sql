@@ -5,6 +5,9 @@
 create extension if not exists "pgcrypto";
 
 -- ── Enums ────────────────────────────────────────────────
+-- Note: If 'user_role' already exists in your Supabase project (e.g. from an earlier template),
+-- run this standalone first in the SQL Editor before this script:
+--   ALTER TYPE public.user_role ADD VALUE IF NOT EXISTS 'guard';
 do $$ begin
   create type user_role as enum ('admin', 'guard');
 exception when duplicate_object then null; end $$;

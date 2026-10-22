@@ -6,8 +6,10 @@ Parking Management System for Makilala National High School" capstone proposal.
 ## What's included
 
 - **Auth** — Supabase Auth, admin-created guard/admin accounts (no public sign-up), role-based routing.
-- **Guard flow** — camera capture → on-device OCR (ML Kit) → confirm/edit plate → match against
-  registered vehicles → log entry or exit → realtime "currently parked" list → unregistered-plate alerts.
+- **Guard flow** — camera capture → on-device OCR (ML Kit) → automatic plate + plate-type detection
+  → match against registered vehicles → log entry or exit → realtime "currently parked" list →
+  unregistered-plate alerts. Every scan (registered or not) is saved automatically to
+  `public.ocr_scans`, so no plate details have to be typed by hand.
 - **Admin flow** — dashboard KPIs, vehicle owner CRUD, vehicle CRUD, guard/admin account creation,
   searchable parking record history, weekly entry report chart, audit log viewer.
 - **Database** — full Postgres schema + Row Level Security matching the thesis's Users, Vehicle
@@ -21,9 +23,12 @@ Supabase is the only backend service used (Auth, Postgres, Storage, Realtime).
 ## 1. Set up Supabase
 
 1. Create a project at [supabase.com](https://supabase.com).
-2. In the SQL editor, run `supabase/migrations/0001_init.sql`.
-3. Go to **Database → Replication** and confirm `parking_records` and `vehicles` are enabled for
-   Realtime (the migration does this via `alter publication`, but double-check in the dashboard).
+2. In the SQL editor, run the migrations in order:
+   - `supabase/migrations/0001_init.sql`
+   - `supabase/migrations/0002_allow_guards_register_vehicles.sql`
+   - `supabase/migrations/0003_ocr_scans.sql`
+3. Go to **Database → Replication** and confirm `parking_records`, `vehicles`, and `ocr_scans` are
+   enabled for Realtime (the migrations do this via `alter publication`, but double-check in the dashboard).
 4. Create your first **admin** account manually (chicken-and-egg: the app can only create accounts
    through an existing admin):
    - Dashboard → Authentication → Add User → create the auth user.
@@ -102,10 +107,11 @@ index.js                         entry point (AppRegistry.registerComponent)
 App.tsx                          root component (providers + navigation)
 src/
   lib/supabase.ts                Supabase client (env via react-native-config)
-  lib/ocr.ts                     on-device plate OCR + regex extraction
-  types/database.ts              typed schema
+  lib/ocr.ts                     on-device plate OCR + all PH plate formats/types
+  lib/storage.ts                 shared plate-image upload helper
+  types/database.ts              typed schema (incl. ocr_scans)
   context/AuthContext.tsx        session + role
-  hooks/                         useAuditLog, useVehicleByPlate, useParkingRecords
+  hooks/                         useAuditLog, useVehicleByPlate, useParkingRecords, useOcrScans
   navigation/RootNavigator.tsx   auth gate + Guard/Admin tab navigators
   screens/auth/                  Login
   screens/guard/                 Scan, ConfirmPlate, LiveStatus, Alerts
@@ -113,11 +119,17 @@ src/
   components/                    StatusPill, RecordCard
 supabase/
   migrations/0001_init.sql       schema + RLS + storage bucket
+  migrations/0003_ocr_scans.sql  automatic OCR scan history table
 ```
 
 ## 7. Where to extend
 
-- **Plate regex** (`src/lib/ocr.ts`) — tune `PLATE_PATTERNS` to your region's actual plate formats.
+- **Plate formats** (`src/lib/ocr.ts`) — `PLATE_FORMATS` is a list of character masks. Add or
+  reorder entries there to support new LTO plate series; OCR confusion correction (O/0, I/1, S/5,
+  B/8, ...) and confidence scoring are handled automatically.
+- **Scan history UI** — `public.ocr_scans` already receives every scan (plate, detected plate type,
+  inferred vehicle type, confidence, raw OCR text, photo path, action). Build an admin list/report
+  from it when needed.
 - **Offline queueing** — wrap `useParkingRecords.logEntryOrExit` writes in a local outbox (e.g.
   AsyncStorage queue flushed on reconnect) if the gate has unreliable connectivity.
 - **Reports** — `ReportsScreen.tsx` currently shows a 7-day entries bar chart; add date-range
