@@ -8,6 +8,7 @@ import { supabase } from "@/lib/supabase";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import { StatusPill } from "@/components/StatusPill";
 import { VEHICLE_TYPES } from "@/constants/vehicleTypes";
+import { generateUniqueEbikePlate } from "@/lib/ebikePlateGenerator";
 import type { Vehicle, VehicleOwner } from "@/types/database";
 
 const vehicleSchema = z.object({
@@ -23,7 +24,9 @@ export default function VehiclesScreen() {
   const [dialogVisible, setDialogVisible] = useState(false);
   const [editing, setEditing] = useState<Vehicle | null>(null);
   const [ownerSelectVisible, setOwnerSelectVisible] = useState(false);
+  const [ownerSearchQuery, setOwnerSearchQuery] = useState("");
   const [typeSelectVisible, setTypeSelectVisible] = useState(false);
+  const [isGeneratingEbike, setIsGeneratingEbike] = useState(false);
   const { logAction } = useAuditLog();
 
   const {
@@ -175,25 +178,49 @@ export default function VehiclesScreen() {
         <Dialog visible={dialogVisible} onDismiss={() => setDialogVisible(false)} style={styles.dialog}>
           <Dialog.Title style={styles.dialogTitle}>{editing ? "Edit Vehicle" : "Register Vehicle"}</Dialog.Title>
           <Dialog.Content style={{ gap: 12 }}>
-            <Controller
-              control={control}
-              name="plate_number"
-              render={({ field }) => (
-                <TextInput
-                  label="Plate Number"
-                  value={field.value}
-                  onChangeText={(t) => field.onChange(t.toUpperCase())}
-                  autoCapitalize="characters"
-                  mode="outlined"
-                  outlineColor="#CBD5E1"
-                  activeOutlineColor="#0267D2"
-                  error={!!errors.plate_number}
-                />
+            <View>
+              <Controller
+                control={control}
+                name="plate_number"
+                render={({ field }) => (
+                  <TextInput
+                    label="Plate Number *"
+                    value={field.value}
+                    onChangeText={(t) => field.onChange(t.toUpperCase())}
+                    autoCapitalize="characters"
+                    mode="outlined"
+                    outlineColor="#CBD5E1"
+                    activeOutlineColor="#0267D2"
+                    error={!!errors.plate_number}
+                  />
+                )}
+              />
+
+              {selectedType === "E-BIKE" && (
+                <Button
+                  mode="text"
+                  icon="lightning-bolt"
+                  compact
+                  loading={isGeneratingEbike}
+                  textColor="#059669"
+                  style={{ alignSelf: "flex-start", marginTop: 4 }}
+                  onPress={async () => {
+                    setIsGeneratingEbike(true);
+                    try {
+                      const generated = await generateUniqueEbikePlate();
+                      setValue("plate_number", generated);
+                    } finally {
+                      setIsGeneratingEbike(false);
+                    }
+                  }}
+                >
+                  Auto-Generate Unique E-Bike Plate
+                </Button>
               )}
-            />
+            </View>
 
             <View>
-              <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>Vehicle Type</Text>
+              <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>Vehicle Type *</Text>
               <Button
                 mode="outlined"
                 icon="menu-down"
@@ -267,12 +294,41 @@ export default function VehiclesScreen() {
         </Dialog>
 
         {/* Owner Picker Dialog */}
-        <Dialog visible={ownerSelectVisible} onDismiss={() => setOwnerSelectVisible(false)} style={styles.dialog}>
+        <Dialog
+          visible={ownerSelectVisible}
+          onDismiss={() => {
+            setOwnerSelectVisible(false);
+            setOwnerSearchQuery("");
+          }}
+          style={styles.dialog}
+        >
           <Dialog.Title style={styles.dialogTitle}>Select Owner</Dialog.Title>
-          <Dialog.ScrollArea style={{ maxHeight: 400, paddingHorizontal: 0 }}>
+          <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+            <TextInput
+              placeholder="Search owner by name or category..."
+              value={ownerSearchQuery}
+              onChangeText={setOwnerSearchQuery}
+              mode="outlined"
+              dense
+              left={<TextInput.Icon icon="magnify" />}
+              outlineColor="#CBD5E1"
+              activeOutlineColor="#0267D2"
+            />
+          </View>
+          <Dialog.ScrollArea style={{ maxHeight: 360, paddingHorizontal: 0 }}>
             <FlatList
-              data={owners}
+              data={owners.filter((o) => {
+                const query = ownerSearchQuery.toLowerCase().trim();
+                if (!query) return true;
+                const fullName = `${o.fname} ${o.lname}`.toLowerCase();
+                return fullName.includes(query) || (o.type && o.type.toLowerCase().includes(query));
+              })}
               keyExtractor={(o) => o.owner_id}
+              ListEmptyComponent={
+                <View style={{ padding: 20, alignItems: "center" }}>
+                  <Text style={{ color: "#64748B", fontSize: 13 }}>No owners found.</Text>
+                </View>
+              }
               renderItem={({ item: o }) => (
                 <List.Item
                   title={`${o.fname} ${o.lname}`}
@@ -288,13 +344,22 @@ export default function VehiclesScreen() {
                   onPress={() => {
                     setValue("owner_id", o.owner_id);
                     setOwnerSelectVisible(false);
+                    setOwnerSearchQuery("");
                   }}
                 />
               )}
             />
           </Dialog.ScrollArea>
           <Dialog.Actions>
-            <Button textColor="#0267D2" onPress={() => setOwnerSelectVisible(false)}>Close</Button>
+            <Button
+              textColor="#0267D2"
+              onPress={() => {
+                setOwnerSelectVisible(false);
+                setOwnerSearchQuery("");
+              }}
+            >
+              Close
+            </Button>
           </Dialog.Actions>
         </Dialog>
       </Portal>

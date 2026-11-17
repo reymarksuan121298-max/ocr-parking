@@ -7,6 +7,7 @@ export const VEHICLE_TYPES = [
   "BUS",
   "SUV",
   "PICKUP",
+  "E-BIKE",
 ] as const;
 
 export type VehicleType = typeof VEHICLE_TYPES[number];

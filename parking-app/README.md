@@ -108,6 +108,7 @@ App.tsx                          root component (providers + navigation)
 src/
   lib/supabase.ts                Supabase client (env via react-native-config)
   lib/ocr.ts                     on-device plate OCR + all PH plate formats/types
+  lib/plateScanner.ts            two-pass scan (full frame -> cropped plate) + candidate merge
   lib/storage.ts                 shared plate-image upload helper
   types/database.ts              typed schema (incl. ocr_scans)
   context/AuthContext.tsx        session + role
@@ -127,6 +128,11 @@ supabase/
 - **Plate formats** (`src/lib/ocr.ts`) — `PLATE_FORMATS` is a list of character masks. Add or
   reorder entries there to support new LTO plate series; OCR confusion correction (O/0, I/1, S/5,
   B/8, ...) and confidence scoring are handled automatically.
+- **Scan accuracy** — `src/lib/plateScanner.ts` runs OCR twice: once on the full camera frame to
+  locate the plate, then again on the cropped plate so the recogniser reads it at full resolution.
+  The crop-pass read outranks the full-frame read, and a plate read identically by both passes gets
+  a confidence bump. Auto-scan also refuses to accept a medium-confidence read until two consecutive
+  frames agree. If the guard sees a wrong plate, the dialog offers the other reads as tappable chips.
 - **Scan history UI** — `public.ocr_scans` already receives every scan (plate, detected plate type,
   inferred vehicle type, confidence, raw OCR text, photo path, action). Build an admin list/report
   from it when needed.

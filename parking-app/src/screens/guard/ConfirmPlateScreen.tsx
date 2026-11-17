@@ -12,6 +12,7 @@ import { useOcrScans } from "@/hooks/useOcrScans";
 import { useAuditLog } from "@/hooks/useAuditLog";
 import { supabase } from "@/lib/supabase";
 import { VEHICLE_TYPES } from "@/constants/vehicleTypes";
+import { generateUniqueEbikePlate } from "@/lib/ebikePlateGenerator";
 import type { OwnerType, Vehicle, VehicleOwner } from "@/types/database";
 
 type Props = NativeStackScreenProps<GuardStackParamList, "ConfirmPlate">;
@@ -77,8 +78,10 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
   const [registerDialogVisible, setRegisterDialogVisible] = useState(false);
   const [existingOwners, setExistingOwners] = useState<VehicleOwner[]>([]);
   const [ownerSelectVisible, setOwnerSelectVisible] = useState(false);
+  const [ownerSearchQuery, setOwnerSearchQuery] = useState("");
   const [typeSelectVisible, setTypeSelectVisible] = useState(false);
   const [ownerTypePickerVisible, setOwnerTypePickerVisible] = useState(false);
+  const [isGeneratingEbike, setIsGeneratingEbike] = useState(false);
   const [registering, setRegistering] = useState(false);
   const [registerError, setRegisterError] = useState<string | null>(null);
 
@@ -300,6 +303,11 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
       {checked && matchedVehicle && (
         <View style={styles.matchBox}>
           <Text variant="titleMedium">Vehicle Found</Text>
+          {matchedVehicle.plate_number.replace(/[^A-Z0-9]/g, "") !== plateNumber.replace(/[^A-Z0-9]/g, "") && (
+            <Banner visible icon="information" style={{ backgroundColor: "#EFF6FF", marginVertical: 4 }}>
+              Matched registered vehicle {matchedVehicle.plate_number} (OCR character correction applied).
+            </Banner>
+          )}
           <Text>Type: {matchedVehicle.vehicle_type}</Text>
           {matchedVehicle.owner && (
             <Text>
@@ -365,25 +373,49 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
           <Dialog.Title style={styles.dialogTitle}>Fast Register Vehicle</Dialog.Title>
           <Dialog.ScrollArea style={{ maxHeight: 420, paddingHorizontal: 0 }}>
             <ScrollView contentContainerStyle={{ padding: 16, gap: 10 }}>
-              <Controller
-                control={control}
-                name="plate_number"
-                render={({ field }) => (
-                  <TextInput
-                    label="Plate Number *"
-                    value={field.value}
-                    onChangeText={(t) => field.onChange(t.toUpperCase())}
-                    autoCapitalize="characters"
-                    mode="outlined"
-                    outlineColor="#CBD5E1"
-                    activeOutlineColor="#0267D2"
-                    error={!!errors.plate_number}
-                  />
+              <View>
+                <Controller
+                  control={control}
+                  name="plate_number"
+                  render={({ field }) => (
+                    <TextInput
+                      label="Plate Number *"
+                      value={field.value}
+                      onChangeText={(t) => field.onChange(t.toUpperCase())}
+                      autoCapitalize="characters"
+                      mode="outlined"
+                      outlineColor="#CBD5E1"
+                      activeOutlineColor="#0267D2"
+                      error={!!errors.plate_number}
+                    />
+                  )}
+                />
+
+                {selectedVehicleType === "E-BIKE" && (
+                  <Button
+                    mode="text"
+                    icon="lightning-bolt"
+                    compact
+                    loading={isGeneratingEbike}
+                    textColor="#059669"
+                    style={{ alignSelf: "flex-start", marginTop: 4 }}
+                    onPress={async () => {
+                      setIsGeneratingEbike(true);
+                      try {
+                        const generated = await generateUniqueEbikePlate();
+                        setValue("plate_number", generated);
+                      } finally {
+                        setIsGeneratingEbike(false);
+                      }
+                    }}
+                  >
+                    Auto-Generate Unique E-Bike Plate
+                  </Button>
                 )}
-              />
+              </View>
 
               <View>
-                <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>Vehicle Type</Text>
+                <Text variant="bodySmall" style={{ color: "#64748B", marginBottom: 4 }}>Vehicle Type *</Text>
                 <Button
                   mode="outlined"
                   icon="menu-down"
@@ -572,11 +604,37 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
         </Dialog>
 
         {/* Existing Owner Selector Dialog */}
-        <Dialog visible={ownerSelectVisible} onDismiss={() => setOwnerSelectVisible(false)} style={styles.dialog}>
+        <Dialog
+          visible={ownerSelectVisible}
+          onDismiss={() => {
+            setOwnerSelectVisible(false);
+            setOwnerSearchQuery("");
+          }}
+          style={styles.dialog}
+        >
           <Dialog.Title style={styles.dialogTitle}>Select Existing Owner</Dialog.Title>
-          <Dialog.ScrollArea style={{ maxHeight: 380, paddingHorizontal: 0 }}>
+          <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+            <TextInput
+              placeholder="Search owner by name, category, or phone..."
+              value={ownerSearchQuery}
+              onChangeText={setOwnerSearchQuery}
+              mode="outlined"
+              dense
+              left={<TextInput.Icon icon="magnify" />}
+              outlineColor="#CBD5E1"
+              activeOutlineColor="#0267D2"
+            />
+          </View>
+          <Dialog.ScrollArea style={{ maxHeight: 360, paddingHorizontal: 0 }}>
             <FlatList
-              data={existingOwners}
+              data={existingOwners.filter((o) => {
+                const q = ownerSearchQuery.toLowerCase().trim();
+                if (!q) return true;
+                const fullName = `${o.fname} ${o.lname}`.toLowerCase();
+                const phone = (o.contact_no ?? "").toLowerCase();
+                const cat = (o.type ?? "").toLowerCase();
+                return fullName.includes(q) || phone.includes(q) || cat.includes(q);
+              })}
               keyExtractor={(o) => o.owner_id}
               renderItem={({ item: o }) => (
                 <List.Item
@@ -593,18 +651,29 @@ export default function ConfirmPlateScreen({ route, navigation }: Props) {
                   onPress={() => {
                     setValue("owner_id", o.owner_id);
                     setOwnerSelectVisible(false);
+                    setOwnerSearchQuery("");
                   }}
                 />
               )}
               ListEmptyComponent={
                 <Text style={{ textAlign: "center", padding: 16, color: "#64748B" }}>
-                  No existing owners found. Please create a new owner.
+                  {ownerSearchQuery.trim()
+                    ? "No matching owners found."
+                    : "No existing owners found. Please create a new owner."}
                 </Text>
               }
             />
           </Dialog.ScrollArea>
           <Dialog.Actions>
-            <Button textColor="#0267D2" onPress={() => setOwnerSelectVisible(false)}>Close</Button>
+            <Button
+              textColor="#0267D2"
+              onPress={() => {
+                setOwnerSelectVisible(false);
+                setOwnerSearchQuery("");
+              }}
+            >
+              Close
+            </Button>
           </Dialog.Actions>
         </Dialog>
 

@@ -93,6 +93,10 @@ export function useOcrScans() {
           | "matched"
           | "vehicle_type"
           | "plate_number"
+          | "plate_format"
+          | "plate_type"
+          | "confidence"
+          | "confidence_score"
         >
       >
     ): Promise<boolean> => {

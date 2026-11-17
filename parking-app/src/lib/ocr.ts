@@ -14,6 +14,7 @@ import type { TextRecognitionResult } from "@react-native-ml-kit/text-recognitio
  *  - Motorcycles, short old ................ A 1234    (1 letter  + 4 digits)
  *  - Motorcycles, old reversed ............. 123 ABC   (3 digits  + 3 letters)
  *  - Motorcycles, old reversed short ....... 1234 AB   (4 digits  + 2 letters)
+ *  - Motorcycles, region prefix ............ A 123 BC  (1 letter  + 3 digits + 2 letters)
  *  - Conduction / temporary stickers ....... AB 123    (2 letters + 3 digits)
  *  - Special / government plates ........... ABCD 123  (4 letters + 3 digits)
  *  - Special long plates ................... ABC 12345 (3 letters + 5 digits)
@@ -44,6 +45,7 @@ export type PlateTypeId =
   | "motorcycle_short_old"
   | "motorcycle_old_reversed"
   | "motorcycle_old_reversed_short"
+  | "motorcycle_region"
   | "conduction_sticker"
   | "special"
   | "special_long"
@@ -51,7 +53,8 @@ export type PlateTypeId =
   | "temporary"
   | "diplomatic"
   | "government"
-  | "trailer";
+  | "trailer"
+  | "ebike";
 
 export interface PlateTypeInfo {
   id: PlateTypeId;
@@ -138,6 +141,17 @@ const PLATE_FORMATS: FormatSpec[] = [
     label: "Motorcycle · Old Series (3 digits + 3 letters)",
     example: "123 ABC",
     vehicleTypeHint: "MOTORCYCLE",
+    priority: 92,
+  },
+  {
+    // Very common on Philippine motorcycles: a region prefix letter, a 3-digit
+    // series, then a 2-letter suffix (e.g. "A 123 BC"). Missing this format was
+    // causing the leading letter to be dropped and the suffix to be over-read.
+    id: "motorcycle_region",
+    mask: "LDDDLL",
+    label: "Motorcycle · Region Prefix (1 letter + 3 digits + 2 letters)",
+    example: "A 123 BC",
+    vehicleTypeHint: "MOTORCYCLE",
     priority: 90,
   },
   {
@@ -178,7 +192,9 @@ const PLATE_FORMATS: FormatSpec[] = [
     label: "Special / Government Plate (4 letters + 3 digits)",
     example: "ABCD 123",
     vehicleTypeHint: null,
-    priority: 76,
+    // Demote priority so standard 3-letter + 4-digit plates with a misread 1st digit (e.g. S instead of 5)
+    // are not hijacked into 4-letter special plates unless matching a known prefix.
+    priority: 65,
   },
   {
     id: "special_long",
@@ -186,7 +202,7 @@ const PLATE_FORMATS: FormatSpec[] = [
     label: "Special Plate (3 letters + 5 digits)",
     example: "ABC 12345",
     vehicleTypeHint: null,
-    priority: 74,
+    priority: 70,
   },
   {
     id: "special_wide",
@@ -194,7 +210,7 @@ const PLATE_FORMATS: FormatSpec[] = [
     label: "Special / Diplomatic Plate (4 letters + 4 digits)",
     example: "ABCD 1234",
     vehicleTypeHint: null,
-    priority: 72,
+    priority: 64,
   },
 ];
 
@@ -223,27 +239,76 @@ const SPECIAL_TYPES: Record<string, PlateTypeInfo> = {
     example: "TRL 123",
     vehicleTypeHint: "TRUCK",
   },
+  ebike: {
+    id: "ebike",
+    label: "E-Bike Campus Plate",
+    example: "EBK 1234",
+    vehicleTypeHint: "E-BIKE",
+  },
+};
+
+/**
+ * Optical same-type character confusion maps.
+ * Covers physical glyph similarities across standard license plate fonts (A-Z and 0-9).
+ */
+export const LETTER_OPTICAL_CONFUSIONS: Record<string, string[]> = {
+  W: ["H", "M"],
+  H: ["W", "M", "N"],
+  M: ["W", "N"],
+  N: ["H", "M"],
+  B: ["R", "D"],
+  D: ["O", "Q", "B"],
+  O: ["Q", "D", "C"],
+  Q: ["O", "D"],
+  C: ["G", "O"],
+  G: ["C", "O"],
+  V: ["U", "Y"],
+  U: ["V"],
+  I: ["L", "T", "J"],
+  L: ["I", "J"],
+  K: ["X"],
+  X: ["K"],
+  P: ["R", "F"],
+  F: ["E", "P"],
+  S: ["Z"],
+  Z: ["S"],
+};
+
+export const DIGIT_OPTICAL_CONFUSIONS: Record<string, string[]> = {
+  "5": ["6", "3"],
+  "6": ["5", "8"],
+  "8": ["0", "3", "9"],
+  "0": ["8", "9", "6"],
+  "1": ["7"],
+  "7": ["1", "2"],
+  "2": ["7"],
+  "3": ["8", "5"],
+  "4": ["9"],
+  "9": ["4", "8"],
 };
 
 // Characters ML Kit commonly confuses in digit positions.
-const DIGIT_FROM_LETTER: Record<string, string> = {
+export const DIGIT_FROM_LETTER: Record<string, string> = {
   O: "0",
   Q: "0",
   D: "0",
   I: "1",
   L: "1",
+  T: "1",
+  J: "1",
   Z: "2",
   E: "3",
   A: "4",
   S: "5",
   G: "6",
-  T: "7",
+  C: "6",
   B: "8",
+  R: "8",
   P: "9",
 };
 
 // Characters ML Kit commonly confuses in letter positions.
-const LETTER_FROM_DIGIT: Record<string, string> = {
+export const LETTER_FROM_DIGIT: Record<string, string> = {
   "0": "O",
   "1": "I",
   "2": "Z",
@@ -308,6 +373,9 @@ function resolveSpecialType(
   base: FormatSpec,
   compact: string
 ): PlateTypeInfo {
+  if (/^EBK[A-Z0-9]{4,5}$/.test(compact)) {
+    return SPECIAL_TYPES.ebike;
+  }
   if (/^(TMP|TEMP|FORREG|REG)\d/.test(compact)) {
     return SPECIAL_TYPES.temporary;
   }
@@ -328,7 +396,7 @@ function resolveSpecialType(
   };
 }
 
-function scoreToConfidence(score: number): PlateConfidence {
+export function scoreToConfidence(score: number): PlateConfidence {
   if (score >= 106) return "high";
   if (score >= 85) return "medium";
   return "low";
@@ -403,6 +471,48 @@ function collectVariants(lineText: string): {
   return { primary, fallback };
 }
 
+/**
+ * Generates high-probability optical variants for a normalized plate.
+ * For example, if plate is "HAE5432" (mask LLLDDDD), the 'H' in letter position
+ * has optical confusion 'W' or 'M', yielding "WAE5432".
+ * If '5' is in digit position, optical confusions include '6' or '3'.
+ * Covers all letters (A-Z) and numbers (0-9) according to optical topology.
+ */
+export function generateOpticalVariants(
+  compact: string,
+  mask: string,
+  maxVariants = 25
+): string[] {
+  const variants = new Set<string>();
+
+  for (let i = 0; i < mask.length; i += 1) {
+    const char = compact[i];
+    const expected = mask[i];
+
+    if (expected === "L") {
+      const opticalAlts = LETTER_OPTICAL_CONFUSIONS[char];
+      if (opticalAlts) {
+        for (const alt of opticalAlts) {
+          const variant = compact.slice(0, i) + alt + compact.slice(i + 1);
+          variants.add(variant);
+          if (variants.size >= maxVariants) return Array.from(variants);
+        }
+      }
+    } else if (expected === "D") {
+      const opticalAlts = DIGIT_OPTICAL_CONFUSIONS[char];
+      if (opticalAlts) {
+        for (const alt of opticalAlts) {
+          const variant = compact.slice(0, i) + alt + compact.slice(i + 1);
+          variants.add(variant);
+          if (variants.size >= maxVariants) return Array.from(variants);
+        }
+      }
+    }
+  }
+
+  return Array.from(variants);
+}
+
 interface CandidateAccumulator {
   bestByPlate: Map<string, PlateCandidate>;
 }
@@ -423,12 +533,18 @@ function considerVariants(
       if (!normalized) continue;
 
       const typeInfo = resolveSpecialType(spec, normalized.compact);
+      const isUnverifiedSpecial =
+        (spec.id === "special" || spec.id === "special_wide") &&
+        typeInfo.id === spec.id;
+      const specialPenalty = isUnverifiedSpecial ? 14 : 0;
+
       const firstDigitRun = normalized.compact.match(/\d+/)?.[0] ?? "";
       const leadingZeroPenalty = firstDigitRun.startsWith("0") ? 8 : 0;
       const score =
         spec.priority +
         boost -
         penalty -
+        specialPenalty -
         normalized.corrections * 10 -
         leadingZeroPenalty +
         (normalized.corrections === 0 ? 10 : 0);
@@ -452,6 +568,29 @@ function considerVariants(
       if (!existing || candidate.score > existing.score) {
         accumulator.bestByPlate.set(normalized.compact, candidate);
       }
+
+      // Generate optical confusion variants (W <-> H, S <-> 5, B <-> 8, 0 <-> O, etc.)
+      const opticalVariants = generateOpticalVariants(normalized.compact, spec.mask, 6);
+      for (const opticalCompact of opticalVariants) {
+        const opticalScore = candidate.score - 4;
+        const opticalCandidate: PlateCandidate = {
+          plate: formatPlate(spec.mask, opticalCompact),
+          compact: opticalCompact,
+          type: typeInfo.id,
+          typeLabel: typeInfo.label,
+          typeExample: typeInfo.example,
+          vehicleTypeHint: typeInfo.vehicleTypeHint,
+          confidence: scoreToConfidence(opticalScore),
+          score: opticalScore,
+          corrections: normalized.corrections + 1,
+          frame: frame ?? null,
+        };
+
+        const existingOptical = accumulator.bestByPlate.get(opticalCompact);
+        if (!existingOptical || opticalCandidate.score > existingOptical.score) {
+          accumulator.bestByPlate.set(opticalCompact, opticalCandidate);
+        }
+      }
     }
   });
 
@@ -468,7 +607,9 @@ function considerLine(
 
   const primaryMatches = considerVariants(accumulator, primary, frame, penalty);
   if (primaryMatches === 0) {
-    considerVariants(accumulator, fallback, frame, penalty);
+    // Sliding windows can clip a leading/trailing character, so always rank
+    // them below a whole-token read of the same plate.
+    considerVariants(accumulator, fallback, frame, penalty + 12);
   }
 }
 
