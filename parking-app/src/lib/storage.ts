@@ -59,7 +59,7 @@ export async function uploadPlateImage(
   folder = "plates"
 ): Promise<string | null> {
   try {
-    if (!localUri) return null;
+    if (!localUri || localUri.startsWith("sample://")) return null;
 
     const safePlate =
       plateNumber.trim().toUpperCase().replace(/[^A-Z0-9]/g, "") || "UNKNOWN";
